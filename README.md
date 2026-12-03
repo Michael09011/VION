@@ -1,23 +1,35 @@
-# VION · Watch beyond.
+# VION
 
-VION is a native IPTV player for Apple Silicon. Qt hosts the libmpv video renderer and VideoToolbox can decode compatible streams. The current development build is 0.2.2.
+**Watch beyond.**
 
-## Start watching
+[![GitHub Releases에서 다운로드](https://img.shields.io/badge/GitHub-Download-2563EB?logo=github&logoColor=white)](https://github.com/Michael09011/VION/releases)
+![지원 플랫폼: macOS Apple Silicon ARM64](https://img.shields.io/badge/macOS-Apple%20Silicon%20ARM64-111827?logo=apple&logoColor=white)
+![재생 엔진: libmpv 및 VideoToolbox](https://img.shields.io/badge/Playback-libmpv%20%2B%20VideoToolbox-374151)
 
-1. Open VION and select **Add playlist** in the sidebar.
-2. Import a local JSON/M3U playlist, register a remote playlist, or add an individual HTTP(S) stream.
-3. Select a playlist and search or filter its channel list. Double-click a channel to play. Use **All Channels** for the combined library. Use the star button to toggle the selected channel's favorite status.
-4. For schedules, open **Programme guide → EPG sources** and import XMLTV/XMLTV.GZ or add a URL. The multi-channel timeline supports date navigation, programme details and manual matching. Double-click a programme or press Return on the selected programme to play its channel.
+VION은 Apple Silicon Mac을 위한 네이티브 IPTV 플레이어입니다. Qt 창에서 libmpv로 영상을 렌더링하고, 지원되는 스트림에는 VideoToolbox 하드웨어 디코딩을 사용합니다.
 
-Use the player header to toggle the sidebar and channel browser. The sidebar changes to icons at compact widths. Drag the divider beside the channel browser to resize it. Fullscreen controls appear on mouse movement.
+## 설치
 
-Data stays in the standard user Application Support and Caches locations. Network requests go to registered sources and playing streams. Background EPG refresh and channel logo downloads are opt-in.
+1. [GitHub Releases](https://github.com/Michael09011/VION/releases)에서 `VION-<버전>-arm64.dmg`를 다운로드합니다.
+2. DMG를 열고 `VION.app`을 **응용 프로그램** 폴더로 드래그합니다. 기존 버전이 실행 중이라면 먼저 종료한 뒤 교체합니다.
 
-Use **Settings → About & Updates** to check the official GitHub Releases, view release notes or open the matching ARM64 download. Automatic checking runs every 24 hours and can be disabled. Alpha and beta updates are opt-in on stable installs.
+## 사용 방법
 
-## Develop
+1. 사이드바에서 **플레이리스트 추가**를 선택합니다. 로컬 JSON·M3U 파일, 원격 플레이리스트 URL 또는 개별 HTTP(S) 스트림을 등록할 수 있습니다.
+2. 플레이리스트를 선택한 뒤 채널을 검색하거나 카테고리와 국가로 필터링합니다. 채널을 두 번 클릭하면 재생되며, 별표 버튼으로 즐겨찾기에 추가할 수 있습니다. **전체 채널**에서는 등록한 목록을 한꺼번에 볼 수 있습니다.
+3. **EPG 편성표 → EPG 소스**에서 XMLTV·XMLTV.GZ 파일이나 URL을 등록합니다. 편성표에서 날짜를 바꾸고, 프로그램 상세 정보를 보거나, 채널 매핑을 수동으로 설정할 수 있습니다. 프로그램을 두 번 클릭하거나 선택 후 Return을 누르면 해당 채널을 재생합니다.
 
-Use Python 3.11.0 ARM64, the Apple Command Line Tools, and the Homebrew ARM64 libmpv 0.42.0_1 build. The source app loads libmpv from `/opt/homebrew/opt/mpv/lib/libmpv.dylib`.
+플레이어 상단 버튼으로 사이드바와 채널 패널을 열고 닫을 수 있습니다. 좁은 창에서는 사이드바가 아이콘 위주로 표시됩니다. 채널 패널 구분선을 드래그하면 너비를 조절할 수 있으며, 전체 화면에서는 마우스를 움직이면 재생 컨트롤이 나타납니다.
+
+## 업데이트와 데이터
+
+**설정 → VION 정보 및 업데이트**에서 새 버전과 릴리스 노트를 확인하고, 해당 ARM64 설치 파일을 열 수 있습니다. 자동 확인 주기는 24시간이며 설정에서 끌 수 있습니다. 사전 릴리스는 옵션을 켰을 때 포함됩니다.
+
+플레이리스트, 즐겨찾기, 시청 기록, EPG 매핑과 설정은 macOS의 사용자별 Application Support 및 Caches 경로에 저장됩니다. EPG 자동 새로고침과 채널 로고 다운로드는 사용자가 선택해 켤 수 있습니다.
+
+## 개발 환경
+
+ARM64 Python 3.11.0, Apple Command Line Tools, Homebrew ARM64 libmpv 0.42.0_1을 사용합니다. 소스에서 실행할 때 libmpv는 `/opt/homebrew/opt/mpv/lib/libmpv.dylib`에서 불러옵니다.
 
 ```sh
 python3 -m venv .venv
@@ -26,10 +38,12 @@ PYTHONPATH=src .venv/bin/python -m vion.app
 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
 ```
 
-The probe mode reports actual framebuffer output and engine diagnostics. Use an external playlist path to keep private channel addresses out of version control.
+진단 모드에서는 실제 영상 출력 여부와 재생 엔진 상태를 확인할 수 있습니다. 비공개 플레이리스트는 저장소 밖에 두고 파일 경로를 전달하세요.
 
 ```sh
 PYTHONPATH=src .venv/bin/python -m vion.app --probe --limit 4 --playlist /path/to/playlist.json
 ```
 
-See [ARM64 build instructions](docs/build-macos.md), [playback checks](docs/playback.md), [progress](PROGRESS.md), and [third-party notices](THIRD_PARTY_NOTICES.md).
+- [ARM64 빌드 가이드](docs/build-macos.md)
+- [0.2.2 업데이트 검증](docs/update-validation-0.2.2.md) · [재생 호환성 검증](docs/playback.md)
+- [변경 이력](CHANGELOG.md) · [개발 진행 기록](PROGRESS.md) · [서드파티 라이선스](THIRD_PARTY_NOTICES.md)
