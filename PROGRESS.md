@@ -25,3 +25,12 @@ Commit fe8999b verified ARM64 Qt framebuffer playback, H.264, HEVC, HLS, MPEG-TS
 - Added an opt-in bounded logo cache, SVG icon controls, mini-player, aspect/audio/subtitle menus, fullscreen control hiding, and Korean/Japanese translations for the primary controls. Some supporting prompts still use English.
 - Nine automated parser and storage tests passed. Desktop integration confirmed current programme and progress over actual HEVC playback.
 - Next: audit the final ARM64 bundle, verify playback from the mounted DMG, and document remaining stability checks.
+
+## ARM64 packaging and stability validation
+
+- Added a reproducible PyInstaller/hdiutil build with bundled Python, Qt and relocated libmpv plus its transitive native libraries (see the generated manifest).
+- The audit verified 203 ARM64-compatible Mach-O files, the Qt Cocoa plugin, bundled Python, dependency paths and the ad-hoc signature.
+- Mounted the DMG, verified its Applications shortcut, copied the app into a temporary installation directory, and relaunched the copy via LaunchServices.
+- Mounted app rendered HEVC with VideoToolbox during a 60.76-second observation. The installation copy rendered NTV HD, TBS News and TBS HD at 1080p/30fps HEVC using videotoolbox-copy. Real-channel retesting was limited to these three channels.
+- Verified injected HTTP 404 followed by app-driven reconnect and visible HEVC output. Unit tests: 12 passed.
+- Remaining: audible output listening check, an induced VideoToolbox initialization failure, extended multi-hour soak, testing on another Apple Silicon Mac, and completion of the full Korean/Japanese copy. The playlist and EPG controls implement a dated programme list; a graphical multi-channel timeline is pending. Public distribution requires an approved release, completed corresponding-source obligations and any desired notarization.

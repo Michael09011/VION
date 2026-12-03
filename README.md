@@ -1,22 +1,31 @@
 # VION · Watch beyond.
 
-macOS ARM64 native IPTV player prototype · 0.1.0 Alpha development
+VION is a native IPTV player for Apple Silicon. Qt hosts the libmpv video renderer and VideoToolbox can decode compatible streams. The project is in the 0.1.0 Alpha stage.
 
-## Development setup
+## Start watching
 
-Use ARM64 Python 3.11.0, macOS 13 or newer, and the ARM64 Homebrew libmpv 0.42.0_1 build. VION loads the development library from /opt/homebrew/opt/mpv/lib/libmpv.dylib.
+1. Open VION and select **IPTV sources**.
+2. Import a local JSON/M3U playlist, register a remote playlist, or add an individual HTTP(S) stream.
+3. Search or filter the channel list and double-click a channel to play. Use the star button to toggle the selected channel's favorite status.
+4. For schedules, open **Programme guide → EPG sources** and import XMLTV/XMLTV.GZ or add a URL. The guide also offers a verified Japan XMLTV preset.
+
+Data stays in the standard user Application Support and Caches locations. Network requests go to registered sources and playing streams. Background EPG refresh and channel logo downloads are opt-in.
+
+## Develop
+
+Use Python 3.11.0 ARM64, the Apple Command Line Tools, and the Homebrew ARM64 libmpv 0.42.0_1 build. The source app loads libmpv from `/opt/homebrew/opt/mpv/lib/libmpv.dylib`.
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-PYTHONPATH=src .venv/bin/python -m vion.app /path/to/video.mp4
+PYTHONPATH=src .venv/bin/python -m vion.app
+PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
 ```
 
-To play from a VidLync-format JSON playlist, pass its external path. Probe mode prints one JSON record per attempted channel, with stream addresses omitted.
+The probe mode reports actual framebuffer output and engine diagnostics. Use an external playlist path to keep private channel addresses out of version control.
 
 ```sh
-PYTHONPATH=src .venv/bin/python -m vion.app --playlist ~/Downloads/tv.json
-PYTHONPATH=src .venv/bin/python -m vion.app --probe --limit 4 --playlist ~/Downloads/tv.json
+PYTHONPATH=src .venv/bin/python -m vion.app --probe --limit 4 --playlist /path/to/playlist.json
 ```
 
-See [the compatibility report](docs/playback.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
+See [ARM64 build instructions](docs/build-macos.md), [playback checks](docs/playback.md), [progress](PROGRESS.md), and [third-party notices](THIRD_PARTY_NOTICES.md).

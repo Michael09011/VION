@@ -1,5 +1,6 @@
 """Minimal libmpv client and OpenGL Render API binding."""
 import ctypes as C
+import sys
 from pathlib import Path
 
 Pointer = C.c_void_p
@@ -36,7 +37,11 @@ def address(value):
 
 class Engine:
     def __init__(self, decoder):
-        self.lib = C.CDLL(str(Path("/opt/homebrew/opt/mpv/lib/libmpv.dylib")))
+        if getattr(sys, "frozen", False):
+            library = Path(sys._MEIPASS) / "mpv" / "libmpv.2.dylib"
+        else:
+            library = Path("/opt/homebrew/opt/mpv/lib/libmpv.dylib")
+        self.lib = C.CDLL(str(library))
         signatures = {
             "create": (Pointer,),
             "initialize": (C.c_int, Pointer),

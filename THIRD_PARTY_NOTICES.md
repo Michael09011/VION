@@ -1,5 +1,7 @@
 # Third-party notices
 
-Development uses [Python](https://docs.python.org/3/license.html), [Qt for Python and Shiboken](https://doc.qt.io/qtforpython-6/licenses.html), [Homebrew's libmpv](https://formulae.brew.sh/formula/mpv), and [FFmpeg](https://ffmpeg.org/legal.html) through libmpv. The supplied PySide6 Essentials and Shiboken wheels are available under Qt's open-source licensing terms. mpv can be built with GPL or LGPL configurations. FFmpeg's licensing depends on the enabled build options and external libraries.
+VION uses [Python](https://docs.python.org/3/license.html), [Qt for Python and Shiboken](https://doc.qt.io/qtforpython-6/licenses.html), [HTTPX](https://github.com/encode/httpx/blob/master/LICENSE.md), [lxml](https://github.com/lxml/lxml/blob/master/LICENSE.txt), and the [PyInstaller bootloader](https://pyinstaller.org/en/stable/license.html).
 
-Before bundling native dependencies for public distribution, audit the licenses of each selected binary and transitive dependency, preserve the required license notices, and fulfill the corresponding source distribution and relinking obligations. This prototype uses system-installed binaries for development.
+The local ARM64 validation build uses Homebrew's [mpv](https://formulae.brew.sh/formula/mpv), [FFmpeg](https://ffmpeg.org/legal.html), and their dylib dependencies. The Homebrew ffmpeg formula is GPL-3.0-or-later. The mpv formula includes GPL-2.0-or-later and LGPL-2.1-or-later components. See `native-dependencies.txt` and `native-licenses` in the bundle resources for the local dependency inventory and license files installed with the formulae.
+
+Before public distribution, complete the license inventory, provide the exact corresponding source and build instructions where required, and satisfy the applicable notices and relinking requirements for the selected binaries. This bundle is for local verification.
