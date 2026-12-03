@@ -65,6 +65,7 @@ class Logos(QObject):
         self.pending.discard(url)
         if image is None:
             self.failed.add(url)
+            self.available.emit(url, QIcon())
         else:
             try:
                 self.directory.mkdir(parents=True, exist_ok=True)

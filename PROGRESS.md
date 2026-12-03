@@ -59,3 +59,11 @@ Commit fe8999b verified ARM64 Qt framebuffer playback, H.264, HEVC, HLS, MPEG-TS
 - The supplied Japan and Korea M3U URLs were HTTP 200. The supplied JP JSON GitHub Raw URL was HTTP 404. The previously provided local JSON imported 58 of 58 channels in both VION versions and the VidLync parser.
 - Added robust JSON and M3U ingestion, per-source migration, and validated per-file libmpv request headers. Same-snapshot Japan M3U playback improved from 13/18 to 17/18. Removing Referer alone reproduced the four fixed failures in the new engine.
 - MNB World remains unresolved in this build. The endpoint returned DASH MPD and the current FFmpeg build does not list a DASH manifest demuxer.
+
+## 0.2.1 playlist workspace
+
+- Added an independently selectable playlist section and a dedicated management page. Add/Edit uses one inline form with auto format detection and optional playback HTTP headers.
+- Channels, filters and counts follow the selected playlist. All Channels is the combined view. Changing the visible playlist leaves active playback intact and transport navigation uses the current channel's playlist.
+- The migration retains row IDs, favorites, recent viewing and EPG mappings. Refresh failures record status without replacing the last usable channels.
+- Passed 16 automated tests and a native desktop smoke run using the two remote M3U sources and local JP JSON. Verified independent lists, search/category filtering, the remote JSON HTTP 404, frame output, continued playback on browsing change, scoped next channel, refresh and storage reopen.
+- A local fMP4/HLS fixture validated User-Agent, Referer and Origin on playlist, init and segment requests. The next MPEG-TS stream played without inheriting the previous headers.

@@ -42,7 +42,15 @@ QPushButton#primary:hover { background: @hover; }
 QPushButton:focus, QLineEdit:focus, QComboBox:focus { border-color: @accent; }
 QLineEdit#channelSearch { background: @base; border: 1px solid @line; padding: 7px 8px; }
 QLineEdit#channelSearch:focus { border-color: @accent; }
+QTableWidget { background: @panel; color: @text; border: 1px solid @line;
+    border-radius: 6px; gridline-color: @line; }
+QHeaderView::section { background: @control; color: @muted; border: 0;
+    border-bottom: 1px solid @line; padding: 6px 5px; }
+QTableWidget::item { padding: 4px; }
+QTableWidget::item:selected { background: @selection; color: @text; }
 QListWidget { border: 0; background: transparent; outline: 0; }
+QListWidget#playlistRail::item { padding: 6px 7px; border-radius: 5px; }
+QListWidget#playlistRail::item:hover { background: @hover; }
 QListWidget::item:selected { background: @selection; }
 QComboBox::drop-down, QDateEdit::drop-down { border: 0; width: 20px; }
 QComboBox::down-arrow, QDateEdit::down-arrow { image: url("@chevron"); width: 12px; height: 12px; }
@@ -59,6 +67,7 @@ QSplitter::handle:hover { background: @selection; }
 
 PROGRAMME_ROLE = int(Qt.ItemDataRole.UserRole) + 2
 FAVORITE_ROLE = PROGRAMME_ROLE + 1
+PLAYING_ROLE = PROGRAMME_ROLE + 2
 
 
 class ChannelDelegate(QStyledItemDelegate):
@@ -67,7 +76,7 @@ class ChannelDelegate(QStyledItemDelegate):
         self.colors = PALETTES["Dark"]
 
     def sizeHint(self, option, index):
-        return QSize(0, 56)
+        return QSize(0, 46)
 
     def paint(self, painter, option, index):
         _, _, text, muted, accent, control, hover, selection, line = self.colors
@@ -80,8 +89,13 @@ class ChannelDelegate(QStyledItemDelegate):
         if selected or hovered:
             painter.setBrush(QColor(selection if selected else hover))
             painter.drawRoundedRect(row, 7, 7)
+        elif index.data(PLAYING_ROLE):
+            painter.setBrush(QColor(control))
+            painter.drawRoundedRect(row, 7, 7)
         elif row.height() > 0:
             painter.fillRect(QRect(row.x() + 44, row.bottom(), max(0, row.width() - 51), 1), QColor(line))
+        if index.data(PLAYING_ROLE):
+            painter.fillRect(QRect(row.x(), row.y() + 5, 2, row.height() - 10), QColor(accent))
         logo = QRect(row.x() + 5, row.center().y() - 15, 30, 30)
         painter.setBrush(QColor(control))
         painter.drawRoundedRect(logo, 6, 6)
@@ -96,7 +110,7 @@ class ChannelDelegate(QStyledItemDelegate):
         if favorite:
             painter.setPen(QColor(accent))
             painter.drawText(QRect(row.right() - 20, row.y(), 18, row.height()), Qt.AlignmentFlag.AlignCenter, "★")
-        label = QRect(row.x() + 44, row.y() + 6, max(0, row.width() - 48 - (20 if favorite else 0)), 20)
+        label = QRect(row.x() + 44, row.y() + 2, max(0, row.width() - 48 - (20 if favorite else 0)), 20)
         font = QFont(option.font)
         font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)

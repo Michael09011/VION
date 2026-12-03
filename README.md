@@ -1,12 +1,12 @@
 # VION · Watch beyond.
 
-VION is a native IPTV player for Apple Silicon. Qt hosts the libmpv video renderer and VideoToolbox can decode compatible streams. The current development build is 0.2.0.
+VION is a native IPTV player for Apple Silicon. Qt hosts the libmpv video renderer and VideoToolbox can decode compatible streams. The current development build is 0.2.1.
 
 ## Start watching
 
-1. Open VION and select **IPTV sources**.
+1. Open VION and select **Add playlist** in the sidebar.
 2. Import a local JSON/M3U playlist, register a remote playlist, or add an individual HTTP(S) stream.
-3. Search or filter the channel list and double-click a channel to play. Use the star button to toggle the selected channel's favorite status.
+3. Select a playlist and search or filter its channel list. Double-click a channel to play. Use **All Channels** for the combined library. Use the star button to toggle the selected channel's favorite status.
 4. For schedules, open **Programme guide → EPG sources** and import XMLTV/XMLTV.GZ or add a URL. The multi-channel timeline supports date navigation, programme details and manual matching. Double-click a programme or press Return on the selected programme to play its channel.
 
 Use the player header to toggle the sidebar and channel browser. The sidebar changes to icons at compact widths. Drag the divider beside the channel browser to resize it. Fullscreen controls appear on mouse movement.

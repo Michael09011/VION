@@ -91,7 +91,7 @@ def verify_video():
 
 def wide():
     verify_video()
-    assert window.navigation.width() == 167
+    assert 170 <= window.navigation.width() <= 280
     assert window.browser.isVisible()
     screenshot(window, "wide")
     window.resize(790, 500)

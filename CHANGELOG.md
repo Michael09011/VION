@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+- Added playlist-scoped navigation and an inline editor with a dedicated playlist management page.
+- Extended JSON and M3U compatibility, including optional fields, source-relative URLs and per-channel playback headers.
+- Preserved existing playlist data and showed actionable refresh errors without discarding cached channels.
+- Improved native stream compatibility using file-local User-Agent, Referer and Origin while preserving the existing render and decoder paths.
+
 ## 0.2.0
 
 - Redesigned the desktop player with an adjustable channel browser, adaptive sidebar, programme-aware channel rows, branded states and native SVG icon controls.

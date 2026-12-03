@@ -4,6 +4,7 @@ from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 PATHS = {
+    "add": "M12 5v14 M5 12h14",
     "settings": "M4 6h16 M4 12h16 M4 18h16 M8 4v4 M15 10v4 M10 16v4",
     "diagnostics": "M3 12h4l3-6 4 12 3-6h4",
     "sidebar": "M3 5h18v14H3z M9 5v14",

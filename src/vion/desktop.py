@@ -1,6 +1,8 @@
 """VION desktop workspace built around the verified native player."""
 from pathlib import Path
 from datetime import datetime
+from dataclasses import replace
+import unicodedata
 import time
 
 from PySide6.QtCore import QEvent, QLibraryInfo, QObject, QRunnable, QSettings, QSize, QStandardPaths, QThreadPool, QTimer, QTranslator, Qt, Signal
@@ -12,11 +14,14 @@ from PySide6.QtWidgets import (
 )
 
 from .app import Window
-from .appearance import BRAND_PATH, FAVORITE_ROLE, PROGRAMME_ROLE, ChannelDelegate, apply_palette
+from .appearance import BRAND_PATH, FAVORITE_ROLE, PROGRAMME_ROLE, PLAYING_ROLE, ChannelDelegate, apply_palette
 from .epg import Guide
 from .icons import icon
 from .i18n import translate
-from .library import Library, is_web_url, load_source
+from .library import Library, is_web_url, fetch_playlist
+from .source_ui import PlaylistPage, format_label
+
+import httpx
 from .logos import Logos
 from .mpv import Engine
 
@@ -25,22 +30,38 @@ class Result(QObject):
 
 
 class SourceTask(QRunnable):
-    def __init__(self, library, name, kind, location, source_id):
+    def __init__(self, library, name, kind, location, source_id, expected="auto", headers=None):
         super().__init__()
         self.result = Result()
         self.library = library
-        self.fields = name, kind, location, source_id
+        self.fields = name, kind, location, source_id, expected, headers or {}
 
     def run(self):
-        name, kind, location, source_id = self.fields
+        name, kind, location, source_id, expected, headers = self.fields
         try:
-            channels = load_source(kind, location, name)
-            identifier = self.library.save(name, kind, location, channels, source_id)
-            self.result.complete.emit(identifier, None)
-        except (OSError, ValueError):
-            self.result.complete.emit(None, "The source could not be read or contained no supported channels.")
+            playlist = fetch_playlist(kind, location, name, expected)
+            identifier = self.library.save(
+                name, kind, location, playlist.channels, source_id,
+                format_=playlist.format, expected=expected, headers=headers, skipped=playlist.skipped,
+            )
+        except httpx.HTTPStatusError as error:
+            problem = f"HTTP {error.response.status_code}"
+        except httpx.RequestError as error:
+            problem = f"Network error ({type(error).__name__})"
+        except FileNotFoundError:
+            problem = "Playlist file was not found"
+        except (OSError, UnicodeError):
+            problem = "Playlist file could not be read"
+        except ValueError as error:
+            problem = str(error)
         except Exception as error:
-            self.result.complete.emit(None, ("Source update failed", type(error).__name__))
+            problem = f"Source update failed ({type(error).__name__})"
+        else:
+            self.result.complete.emit(identifier, None)
+            return
+        if source_id is not None:
+            self.library.source_error(source_id, problem)
+        self.result.complete.emit(None, problem)
 
 
 def panel(name):
@@ -65,6 +86,10 @@ class Desktop(Window):
         self.guide = Guide(self.library)
         self.current = None
         self.entries = []
+        self.playlists = {}
+        self.selected_source = None
+        self.pending_sources = set()
+        self.playing_source = None
         self.mode = "Home"
         self.tasks = {}
         self.recorded = False
@@ -73,6 +98,7 @@ class Desktop(Window):
         self.rerun.setSingleShot(True)
         self.rerun.timeout.connect(self.reconnect)
         super().__init__(Engine(decoder), items, args)
+        self.engine.observe_decoder_log()
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(3)
         self.logos = Logos(
@@ -122,7 +148,11 @@ class Desktop(Window):
         self.rail_compact = self.settings.value("rail_compact", False, type=bool)
         self.programmes = {}
         self.split.addWidget(self.build_rail())
-        self.split.addWidget(self.build_player())
+        self.workspace_pages = QStackedWidget()
+        self.workspace_pages.addWidget(self.build_player())
+        self.playlist_page = PlaylistPage(self)
+        self.workspace_pages.addWidget(self.playlist_page)
+        self.split.addWidget(self.workspace_pages)
         self.split.addWidget(self.build_browser())
         self.split.setStretchFactor(1, 1)
         self.split.setSizes([170, 730, self.settings.value("channel_width", 277, type=int)])
@@ -182,13 +212,26 @@ class Desktop(Window):
             self.rail_buttons[button] = section
         nav.addSpacing(9)
         for label, glyph, callback in (
-            ("Programme guide", "guide", self.open_guide), ("IPTV sources", "sources", self.sources),
+            ("Programme guide", "guide", self.open_guide),
         ):
             button = self.action(label, glyph, callback, kind="rail")
             self.rail_buttons[button] = label
             nav.addWidget(button)
-        nav.addStretch()
+        nav.addSpacing(7)
+        heading = QHBoxLayout()
+        self.playlist_heading = self.label(self.t("Playlists"), "eyebrow")
+        heading.addWidget(self.playlist_heading, 1)
+        heading.addWidget(self.action("Add playlist", "add", self.add_playlist, text=False))
+        nav.addLayout(heading)
+        self.playlist_rail = QListWidget()
+        self.playlist_rail.setObjectName("playlistRail")
+        self.playlist_rail.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.playlist_rail.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.playlist_rail.customContextMenuRequested.connect(self.playlist_menu)
+        self.playlist_rail.itemClicked.connect(lambda item: self.select_source(item.data(Qt.ItemDataRole.UserRole)))
+        nav.addWidget(self.playlist_rail, 1)
         for label, glyph, callback in (
+            ("Playlist management", "sources", self.sources),
             ("Diagnostics", "diagnostics", self.diagnostics), ("Settings", "settings", self.preferences),
         ):
             button = self.action(label, glyph, callback, kind="rail")
@@ -205,11 +248,19 @@ class Desktop(Window):
         header = QHBoxLayout(self.player_header)
         header.setContentsMargins(0, 0, 0, 0)
         header.addWidget(self.action("Toggle sidebar", "sidebar", self.toggle_rail, text=False))
+        title_group = QWidget()
+        title_layout = QVBoxLayout(title_group)
+        title_layout.setContentsMargins(0, 0, 0, 0)
+        title_layout.setSpacing(0)
+        self.source_title = self.label("", "eyebrow")
+        self.source_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        title_layout.addWidget(self.source_title)
         self.title = self.label(self.t("Home"), "title")
+        title_layout.addWidget(self.title)
         self.title.setMinimumWidth(0)
         self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        header.addWidget(self.title, 1)
-        self.badges = [self.label(name="liveBadge"), self.label(name="badge"), self.label(name="badge")]
+        header.addWidget(title_group, 1)
+        self.badges = [self.label(name="liveBadge")] + [self.label(name="badge") for _ in range(3)]
         for badge in self.badges:
             badge.hide()
             header.addWidget(badge)
@@ -232,7 +283,7 @@ class Desktop(Window):
         message.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         message.setWordWrap(True)
         empty.addWidget(message, 0, Qt.AlignmentFlag.AlignHCenter)
-        empty.addWidget(self.button("IPTV sources", self.sources), 0, Qt.AlignmentFlag.AlignHCenter)
+        empty.addWidget(self.button("Add playlist", self.add_playlist), 0, Qt.AlignmentFlag.AlignHCenter)
         empty.addStretch()
         self.video_stack.addWidget(self.empty_video)
         body.addWidget(self.video_stack, 1)
@@ -341,7 +392,17 @@ class Desktop(Window):
 
     def sync_rail(self):
         compact = self.width() < 940 or self.rail_compact
-        self.navigation.setFixedWidth(58 if compact else 167)
+        if compact:
+            self.navigation.setMinimumWidth(58)
+            self.navigation.setMaximumWidth(58)
+        else:
+            self.navigation.setMinimumWidth(170)
+            self.navigation.setMaximumWidth(280)
+        self.playlist_heading.setVisible(not compact)
+        if getattr(self, "rail_icons", None) != compact:
+            self.rail_icons = compact
+            self.populate_playlist_rail()
+
         self.wordmark.setVisible(not compact)
         for button, label in self.rail_buttons.items():
             button.setText("" if compact else self.t(label))
@@ -458,12 +519,14 @@ class Desktop(Window):
         self.list.viewport().update()
         self.setWindowIcon(QIcon(str(BRAND_PATH)))
         self.search_action.setIcon(icon("search", colors[3]))
+        self.populate_playlist_rail()
         for button, glyph in self.icon_buttons.items():
             button.setIcon(icon(glyph, colors[2]))
 
     def on_ready(self):
         if self.initial_items:
-            QTimer.singleShot(0, lambda: self.start(*self.initial_items[0]))
+            name, url, *options = self.initial_items[0]
+            QTimer.singleShot(0, lambda: self.start(name, url, headers=options[0] if options else {}))
         else:
             last = self.settings.value("last_channel", type=int)
             if last:
@@ -475,15 +538,68 @@ class Desktop(Window):
             self.status.clear()
             self.video_stack.setCurrentWidget(self.empty_video)
 
+    def scope(self):
+        if self.mode == "Channels":
+            return self.entries
+        return [entry for entry in self.entries if entry.source_id == self.selected_source]
+
     def select(self, mode):
+        self.workspace_pages.setCurrentIndex(0)
         self.mode = mode
-        self.browser_heading.setText(self.t("Channels" if mode == "Home" else mode))
-        for name, button in self.sections.items():
-            button.setChecked(name == mode)
         self.reload()
+
+    def select_source(self, identifier):
+        if identifier in self.playlists:
+            self.selected_source = identifier
+            self.settings.setValue("selected_playlist", identifier)
+            self.select("Playlist")
+
+    def populate_playlist_rail(self):
+        if not hasattr(self, "playlist_rail"):
+            return
+        self.playlist_rail.clear()
+        compact = getattr(self, "rail_icons", False)
+        for source in self.playlists.values():
+            label = f"{source.name}   {format_label(source)}"
+            item = QListWidgetItem("" if compact else label, self.playlist_rail)
+            item.setData(Qt.ItemDataRole.UserRole, source.id)
+            item.setToolTip(label)
+            if compact and hasattr(self, "ui_colors"):
+                item.setIcon(icon("sources", self.ui_colors[2]))
+            if self.mode == "Playlist" and source.id == self.selected_source:
+                self.playlist_rail.setCurrentItem(item)
+
+    def playlist_menu(self, point):
+        item = self.playlist_rail.itemAt(point)
+        if not item:
+            return
+        source = self.playlists[item.data(Qt.ItemDataRole.UserRole)]
+        if source.id in self.pending_sources:
+            return
+        menu = QMenu(self)
+        for label, action in (
+            ("Rename", lambda: self.edit_playlist(source, True)), ("Refresh", lambda: self.refresh_source(source)),
+            ("Edit", lambda: self.edit_playlist(source)), ("Remove", lambda: self.remove_source(source)),
+        ):
+            menu.addAction(self.t(label), action)
+        menu.exec(self.playlist_rail.viewport().mapToGlobal(point))
 
     def reload(self):
         self.entries = self.library.entries()
+        self.playlists = {source.id: source for source in self.library.playlists()}
+        if self.selected_source not in self.playlists:
+            saved = self.settings.value("selected_playlist", type=int)
+            self.selected_source = saved if saved in self.playlists else next(iter(self.playlists), None)
+        selected = self.playlists.get(self.selected_source)
+        label = selected.name if selected and self.mode != "Channels" else self.t("Channels")
+        self.source_title.setText(label)
+        self.source_title.setToolTip(label)
+        self.browser_heading.setText(label if self.mode in {"Playlist", "Home", "Channels"} else self.t(self.mode))
+        self.browser_heading.setToolTip(label)
+        for name, button in self.sections.items():
+            button.setChecked(name == self.mode)
+        self.populate_playlist_rail()
+        self.playlist_page.update_rows(self.playlists.values())
         for combo, label, field in (
             (self.category, "Category", "category"), (self.country, "Country", "country")
         ):
@@ -491,17 +607,20 @@ class Desktop(Window):
             combo.blockSignals(True)
             combo.clear()
             combo.addItem(self.t(label), "")
-            for value in sorted({getattr(entry.channel, field) for entry in self.entries} - {""}):
-                combo.addItem(value, value)
+            for value in sorted({getattr(entry.channel, field) for entry in self.scope()} - {""}):
+                combo.addItem(self.category_label(value) if field == "category" else value, value)
             combo.setCurrentIndex(max(0, combo.findData(current)))
             combo.blockSignals(False)
         self.filter()
+
+    def category_label(self, value):
+        return " · ".join(self.t(part.strip()) for part in value.split(";") if part.strip())
 
     def filter(self):
         query = self.search.text().strip().casefold()
         category, country = self.category.currentData(), self.country.currentData()
         rows = [
-            row for row in self.entries if
+            row for row in self.scope() if
             (not category or row.channel.category == category)
             and (not country or row.channel.country == country)
             and (not query or query in f"{row.channel.name} {row.channel.category}".casefold())
@@ -517,18 +636,14 @@ class Desktop(Window):
         current = self.list.currentItem()
         selected = current.data(Qt.ItemDataRole.UserRole) if current else self.current
         self.list.clear()
-        duplicates = set()
         for row in rows:
             channel = row.channel
-            key = channel.name.casefold(), channel.url
-            if key in duplicates and row.id != selected:
-                continue
-            duplicates.add(key)
             item = QListWidgetItem(channel.name, self.list)
             item.setData(FAVORITE_ROLE, row.favorite)
-            item.setData(PROGRAMME_ROLE, self.programmes.get(row.id) or channel.category)
+            item.setData(PROGRAMME_ROLE, self.programmes.get(row.id) or self.category_label(channel.category))
             item.setData(Qt.ItemDataRole.UserRole, row.id)
-            item.setToolTip(channel.category)
+            item.setToolTip(channel.name + (f"\n{self.category_label(channel.category)}" if channel.category else ""))
+            item.setData(PLAYING_ROLE, row.id == self.current and self.state is not None)
             item.setData(Qt.ItemDataRole.UserRole + 1, channel.logo)
             item.setIcon(self.logos.icon(channel.logo))
             if row.id == selected:
@@ -558,12 +673,38 @@ class Desktop(Window):
             self.library.toggle_favorite(item.data(Qt.ItemDataRole.UserRole))
             self.reload()
 
+    def media_for(self, entry):
+        source = self.playlists.get(entry.source_id)
+        defaults = source.headers if source else {}
+        if entry.channel.url:
+            return entry.channel.url, defaults | entry.channel.headers
+        def normalized(name):
+            return " ".join(unicodedata.normalize("NFKC", name).casefold().split())
+
+        for alias in [*entry.channel.aliases, entry.channel.name]:
+            name = normalized(alias)
+            matches = {
+                other.channel.url: other for other in self.entries
+                if other.channel.url and other.source_id != entry.source_id
+                and name in {normalized(candidate) for candidate in [other.channel.name, *other.channel.aliases]}
+            }
+            if len(matches) == 1:
+                match = next(iter(matches.values()))
+                provider = self.playlists.get(match.source_id)
+                return match.channel.url, (provider.headers if provider else {}) | match.channel.headers | defaults
+        return "", {}
+
     def activate(self, identifier):
         entry = next((entry for entry in self.entries if entry.id == identifier), None)
         if entry:
-            self.start(entry.channel.name, entry.channel.url, entry.id, live=entry.channel.live)
+            url, headers = self.media_for(entry)
+            if not url:
+                self.status.setText(self.t("No matching stream in your playlists"))
+                return
+            self.start(entry.channel.name, url, entry.id, live=entry.channel.live,
+                       source=entry.source_id, headers=headers)
 
-    def start(self, name, url, identifier=None, *, live=False, retry=False):
+    def start(self, name, url, identifier=None, *, live=False, retry=False, source=None, headers=None):
         if not self.video.renderer:
             self.status.setText(self.t("Video renderer unavailable"))
             return
@@ -571,23 +712,26 @@ class Desktop(Window):
         if not retry:
             self.retries = 0
         self.current, self.recorded = identifier, False
-        self.target = name, url, identifier, live
+        self.playing_source = source
+        self.target = name, url, identifier, live, source, headers or {}
         self.title.setText(name)
         self.title.setToolTip(name)
+        self.workspace_pages.setCurrentIndex(0)
         self.video_stack.setCurrentWidget(self.video)
         self.update_badges()
         self.update_programme()
-        self.items = [(name, url)]
+        self.items = [(name, url, headers or {})]
         self.play(0)
+        self.filter()
         self.video.setFocus()
 
     def step(self, direction):
-        count = self.list.count()
-        if count:
-            cursor = self.list.currentRow()
-            index = (cursor + direction) % count if cursor >= 0 else (0 if direction > 0 else count - 1)
-            self.list.setCurrentRow(index)
-            self.activate(self.list.item(index).data(Qt.ItemDataRole.UserRole))
+        source = self.playing_source if self.playing_source is not None else self.selected_source
+        rows = [entry for entry in self.entries if entry.source_id == source and self.media_for(entry)[0]]
+        if rows:
+            cursor = next((index for index, entry in enumerate(rows) if entry.id == self.current), None)
+            index = (cursor + direction) % len(rows) if cursor is not None else (0 if direction > 0 else len(rows) - 1)
+            self.activate(rows[index].id)
 
     def pause(self):
         if self.state:
@@ -600,6 +744,7 @@ class Desktop(Window):
         self.status.setText(self.t("Stopped"))
         self.video_stack.setCurrentWidget(self.empty_video)
         self.update_badges()
+        self.filter()
 
     def volume(self, value):
         self.engine.command("set", "volume", str(value))
@@ -711,6 +856,8 @@ class Desktop(Window):
                 self.reload()
         if (
             self.state.get("engine_error") and self.target[3]
+            and self.state.get("http_status") not in {401, 403, 410, 451}
+            and self.state.get("network_error") != "TLS certificate verification"
             and self.settings.value("reconnect", True, type=bool)
             and self.retries < 3 and not self.rerun.isActive()
         ):
@@ -726,7 +873,12 @@ class Desktop(Window):
         )
         quality = "UHD" if height >= 2160 else "FHD" if height >= 1080 else "HD" if height >= 720 else ""
         codec = "HEVC" if "HEVC" in video else "AVC" if "H.264" in video else ""
-        for badge, value in zip(self.badges, (self.t("LIVE") if live else "", quality, codec)):
+        width = int(state.get("width") or 0)
+        resolution = f"{width}×{height}" if width and height else quality
+        hardware = state.get("hwdec")
+        decoder = "HW" if hardware and hardware != "no" else "SW" if hardware == "no" else ""
+        self.badges[-1].setToolTip(hardware or "")
+        for badge, value in zip(self.badges, (self.t("LIVE") if live else "", resolution, codec, decoder)):
             if badge.text() != value:
                 badge.setText(value)
                 badge.setVisible(bool(value))
@@ -739,86 +891,57 @@ class Desktop(Window):
     def reconnect(self):
         if self.state:
             self.retries += 1
-            name, url, identifier, live = self.target
-            self.start(name, url, identifier, live=live, retry=True)
+            name, url, identifier, live, source, headers = self.target
+            self.start(name, url, identifier, live=live, retry=True, source=source, headers=headers)
 
     def sources(self):
-        dialog = QDialog(self)
-        dialog.setWindowTitle(self.t("IPTV sources"))
-        dialog.resize(500, 300)
-        layout = QVBoxLayout(dialog)
-        listing = QListWidget()
-        layout.addWidget(listing)
-        status = QLabel()
-        layout.addWidget(status)
-        buttons = QHBoxLayout()
-        layout.addLayout(buttons)
+        self.workspace_pages.setCurrentWidget(self.playlist_page)
+        self.playlist_page.open_list()
 
-        def refresh_list():
-            listing.clear()
-            for source in self.library.sources():
-                item = QListWidgetItem(source[1], listing)
-                item.setData(Qt.ItemDataRole.UserRole, source)
+    def add_playlist(self):
+        self.edit_playlist()
 
-        def submit(name, kind, location, identifier=None):
-            status.setText(self.t("Updating source…"))
-            dialog.setEnabled(False)
-            task = SourceTask(self.library, name, kind, location, identifier)
-            key = id(task)
-            self.tasks[key] = task
+    def edit_playlist(self, source=None, rename=False):
+        if source and source.id in self.pending_sources:
+            return
+        self.workspace_pages.setCurrentWidget(self.playlist_page)
+        self.playlist_page.edit(source, rename)
 
-            def finished(_, error):
-                self.tasks.pop(key, None)
-                dialog.setEnabled(True)
-                status.setText(self.error_text(error, "Source updated"))
-                refresh_list()
-                self.reload()
-                self.refresh_programme_labels()
+    def remove_source(self, source):
+        if source.id in self.pending_sources:
+            return
+        if QMessageBox.question(
+            self, self.t("Remove source"), self.t("Remove this source and its channels?")
+        ) == QMessageBox.StandardButton.Yes:
+            self.library.remove(source.id)
+            self.reload()
 
-            task.result.complete.connect(finished, Qt.ConnectionType.QueuedConnection)
-            self.pool.start(task)
+    def refresh_source(self, source):
+        self.submit_source(source.name, source.kind, source.location, source.expected, source.headers, source.id)
 
-        def current():
-            item = listing.currentItem()
-            return item.data(Qt.ItemDataRole.UserRole) if item else None
+    def submit_source(self, name, kind, location, expected, headers, identifier, callback=None):
+        if identifier in self.pending_sources:
+            return False
+        self.pending_sources.add(identifier)
+        self.playlist_page.summary.setText(self.t("Updating source…"))
+        task = SourceTask(self.library, name, kind, location, identifier, expected, headers)
+        key = id(task)
+        self.tasks[key] = task
 
-        def edit(kind=None):
-            old = current() if kind is None else None
-            if kind is None and old is None:
-                return
-            identifier, name, kind, location = old or (None, "", kind, "")
-            if kind == "local":
-                location, _ = QFileDialog.getOpenFileName(dialog, self.t("Import IPTV playlist"), location, self.t("Playlists (*.json *.m3u *.m3u8)"))
-                if not location:
-                    return
-                name = name or Path(location).stem
-            else:
-                location, ok = QInputDialog.getText(dialog, self.t("Source address"), self.t("HTTP or HTTPS URL"), text=location)
-                if not ok or not location.strip():
-                    return
-            name, ok = QInputDialog.getText(dialog, self.t("Source name"), self.t("Name"), text=name)
-            if ok and name.strip():
-                submit(name.strip(), kind, location.strip(), identifier)
+        def finished(new_id, error):
+            self.tasks.pop(key, None)
+            self.pending_sources.discard(identifier)
+            if new_id is not None and self.selected_source is None:
+                self.selected_source = new_id
+            self.reload()
+            self.refresh_programme_labels()
+            if callback:
+                callback(self.t(error) if error else None)
+            self.playlist_page.summary.setText(self.t(error or "Source updated"))
 
-        def refresh():
-            if row := current():
-                submit(row[1], row[2], row[3], row[0])
-
-        def remove():
-            if (row := current()) and QMessageBox.question(
-                dialog, self.t("Remove source"), self.t("Remove this source and its channels?")
-            ) == QMessageBox.StandardButton.Yes:
-                self.library.remove(row[0])
-                refresh_list()
-                self.reload()
-
-        for text, action in (
-            ("Import file", lambda: edit("local")), ("Add URL", lambda: edit("remote")),
-            ("Add stream", lambda: edit("direct")), ("Edit", edit), ("Refresh", refresh), ("Remove", remove),
-        ):
-            buttons.addWidget(self.button(text, action))
-        refresh_list()
-        dialog.exec()
+        task.result.complete.connect(finished, Qt.ConnectionType.QueuedConnection)
+        self.pool.start(task)
+        return True
 
     def preferences(self):
         dialog = QDialog(self)
