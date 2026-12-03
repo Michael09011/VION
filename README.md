@@ -45,5 +45,5 @@ PYTHONPATH=src .venv/bin/python -m vion.app --probe --limit 4 --playlist /path/t
 ```
 
 - [ARM64 빌드 가이드](docs/build-macos.md)
-- [0.2.2 업데이트 검증](docs/update-validation-0.2.2.md) · [재생 호환성 검증](docs/playback.md)
+- [0.2.2 업데이트 검증](docs/update-validation-0.2.2.md) 
 - [변경 이력](CHANGELOG.md) · [개발 진행 기록](PROGRESS.md) · [서드파티 라이선스](THIRD_PARTY_NOTICES.md)
