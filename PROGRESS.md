@@ -67,3 +67,10 @@ Commit fe8999b verified ARM64 Qt framebuffer playback, H.264, HEVC, HLS, MPEG-TS
 - The migration retains row IDs, favorites, recent viewing and EPG mappings. Refresh failures record status without replacing the last usable channels.
 - Passed 16 automated tests and a native desktop smoke run using the two remote M3U sources and local JP JSON. Verified independent lists, search/category filtering, the remote JSON HTTP 404, frame output, continued playback on browsing change, scoped next channel, refresh and storage reopen.
 - A local fMP4/HLS fixture validated User-Agent, Referer and Origin on playlist, init and segment requests. The next MPEG-TS stream played without inheriting the previous headers.
+
+## 0.2.1 ARM64 package and final checks
+
+- Built the 0.2.1 ARM64 app and disk image and verified its ad-hoc signature and mounted installation copy. Audited 203 ARM64-compatible Mach-O files.
+- A separately frozen QA launcher installed from a QA DMG exercised the same shipped UI modules with all three external playlist inputs. The release DMG copy independently passed the three-channel HEVC regression, the four restored Japan M3U channels, and the fMP4 HLS/TS header isolation test.
+- Verified that the release's libavformat supports HLS and lacks a DASH demuxer. MNB World returned HTTP 200 with a DASH MPD, so it remains unavailable in this build.
+- Remaining verification: VidLync live playback in both modes and physical speaker/headphone listening. The release bundle is ad-hoc signed and is not notarized.

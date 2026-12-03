@@ -22,7 +22,7 @@ iconutil -c icns "$native_dir/VION.iconset" -o "$native_dir/VION.icns"
   --add-data "$native_dir.licenses:native-licenses" \
   --add-data "$native_dir.licenses/native-dependencies.txt:." \
   --workpath "$build_dir/pyinstaller" --distpath "$output_dir" --specpath "$build_dir" \
-  packaging/launcher.py
+  "${VION_LAUNCHER:-packaging/launcher.py}"
 PYTHONPATH="$repo/src" "$python_bin" - "$output_dir/VION.app/Contents/Info.plist" <<'PYTHON'
 from pathlib import Path
 import plistlib

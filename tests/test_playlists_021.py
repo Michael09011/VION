@@ -5,6 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 
+from vion.epg import Guide
 from vion.library import Channel, Library
 from vion.playlist import decode_playlist, headers
 
@@ -72,9 +73,22 @@ class PlaylistMigrationTests(unittest.TestCase):
                 db.execute("INSERT INTO channels VALUES (99,42,'news',?,1,1,12)", (
                     json.dumps(dict(key="news", name="News", url="https://example.test/live")),
                 ))
+            class LegacyLibrary:
+                def connect(self):
+                    connection = sqlite3.connect(path)
+                    connection.execute("PRAGMA foreign_keys=ON")
+                    return connection
+
+            old_guide = Guide(LegacyLibrary())
+            xmltv = path.with_suffix(".xml")
+            xmltv.write_text('<tv><channel id="news"><display-name>News</display-name></channel></tv>')
+            guide_source = old_guide.save("Guide", str(xmltv), False, 1)
+            old_guide.set_mapping(99, guide_source, "news")
+
             library = Library(path)
             entry, = library.entries()
             self.assertEqual((entry.id, entry.source_id, entry.favorite, entry.watched), (99, 42, True, 12))
+            self.assertEqual(Guide(library).resolve(entry), (guide_source, "news", "Manual mapping"))
             other = library.save("Second", "remote", "https://example.test/other", [entry.channel])
             self.assertEqual(len(library.entries()), 2)
             library.move(other, -1)
