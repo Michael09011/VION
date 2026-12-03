@@ -43,3 +43,11 @@ Commit fe8999b verified ARM64 Qt framebuffer playback, H.264, HEVC, HLS, MPEG-TS
 - Added a date-driven EPG grid with fixed channel/time headers, programme selection, keyboard navigation and source/mapping diagnostics.
 - Captured and inspected the native application at 1260×760, 790×500 and 600×385 logical points with English, Korean and Japanese UI. Improved the compact filter labels and guide date control after the first pass.
 - All 12 unit tests passed, along with desktop import, search, favorite, programme labels and injected HTTP 404 reconnect.
+
+## 0.2.0 package and regression results
+
+- Built standalone ARM64 VION.app and VION.dmg with the VION icon and version metadata. The app bundle kept the original identifier to preserve settings and the channel database.
+- Audited 203 ARM64-compatible Mach-O binaries, verified the local ad-hoc signature and disk image checksum, mounted the DMG and exercised its installation copy via LaunchServices.
+- On the packaged build, three existing 1080p HEVC IPTV channels rendered using videotoolbox-copy and reported active VION CoreAudio output. The mounted build advanced video and audio for 150.692 seconds without reported buffering or engine error.
+- A valid 12-bit 4:4:4 HEVC fixture produced a VideoToolbox error and rendered using software decoding under the same default setting. Fullscreen hover/hide and continued rendering also passed.
+- Remaining: physical speaker/headphone listening check, multi-hour soak and another physical Mac. The local bundle is ad-hoc signed and not notarized.
