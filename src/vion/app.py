@@ -41,7 +41,7 @@ class Window(QMainWindow):
         self.index = -1
         self.state = None
         self.video = Video(engine)
-        self.video.ready.connect(lambda: QTimer.singleShot(0, lambda: self.play(0)))
+        self.video.ready.connect(self.on_ready)
         self.video.failed.connect(self.fail)
         self.status = QLabel("Initializing libmpv")
         root = QWidget()
@@ -65,6 +65,10 @@ class Window(QMainWindow):
         self.timer = QTimer(self, interval=250)
         self.timer.timeout.connect(self.inspect)
         self.timer.start()
+
+    def on_ready(self):
+        if self.items:
+            QTimer.singleShot(0, lambda: self.play(0))
 
     def fullscreen(self):
         if self.isFullScreen():
@@ -153,7 +157,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", nargs="*", type=Path)
     parser.add_argument("--playlist", type=Path)
-    parser.add_argument("--decoder", choices=("videotoolbox-copy", "videotoolbox", "no"), default="videotoolbox-copy")
+    parser.add_argument("--decoder", choices=("videotoolbox-copy", "videotoolbox", "no"))
     parser.add_argument("--probe", action="store_true")
     parser.add_argument("--timeout", type=float, default=15)
     parser.add_argument("--limit", type=int, help="limit the number of channels in this run")
@@ -166,14 +170,21 @@ def main():
         if args.limit < 1:
             parser.error("--limit must be positive")
         items = items[:args.limit]
-    if not items:
-        parser.error("provide a local media file or --playlist")
+    if args.probe and not items:
+        parser.error("--probe requires a local media file or --playlist")
     surface = QSurfaceFormat()
     surface.setVersion(3, 2)
     surface.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
     QSurfaceFormat.setDefaultFormat(surface)
     app = QApplication([sys.argv[0]])
-    window = Window(Engine(args.decoder), items, args)
+    app.setOrganizationName("VION")
+    app.setApplicationName("VION")
+    if args.probe:
+        window = Window(Engine(args.decoder or "videotoolbox-copy"), items, args)
+    else:
+        from .desktop import Desktop
+
+        window = Desktop(items, args)
     window.show()
     return app.exec()
 

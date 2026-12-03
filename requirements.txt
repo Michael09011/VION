@@ -1,2 +1,4 @@
 PySide6-Essentials==6.10.3
 shiboken6==6.10.3
+httpx==0.28.1
+lxml==6.0.2
