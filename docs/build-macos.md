@@ -11,7 +11,7 @@ sh scripts/build-macos.sh
 .venv/bin/python scripts/audit-macos.py outputs/VION.app
 ```
 
-The script finds libmpv's dylibs recursively, rewrites their Homebrew install names with bundle-relative paths, and invokes PyInstaller in ARM64 onedir mode. Build intermediates live under `build/`. The final `VION.app` and `VION.dmg` live under `outputs/`. `VION_PYTHON`, `VION_LIBMPV`, `VION_BUILD_DIR`, and `VION_OUTPUT_DIR` override the defaults. The native library override is intended for Homebrew Cellar installations.
+The script finds libmpv's dylibs recursively, rewrites their Homebrew install names with bundle-relative paths, and invokes PyInstaller in ARM64 onedir mode. Build intermediates live under `build/`. The final `VION.app`, `VION-0.2.2-arm64.dmg` and its `.sha256` file live under `outputs/`. `VION_PYTHON`, `VION_LIBMPV`, `VION_BUILD_DIR`, and `VION_OUTPUT_DIR` override the defaults. The native library override is intended for Homebrew Cellar installations.
 
 The disk image contains the app and an Applications shortcut. Mount the image and drag VION into Applications to install. This build uses local ad-hoc signing and lacks Developer ID notarization. macOS can restrict a quarantined copy; no system security settings were changed. Review [third-party notices](../THIRD_PARTY_NOTICES.md) before public distribution.
 
@@ -47,3 +47,9 @@ outputs/VION.app/Contents/MacOS/VION --probe --timeout 12 build/fixtures/hevc-44
 ```
 
 The probe reports rendered frames, the actual decoder, decoder error signals and whether macOS HAL reports active audio output from the VION process. Physical loudspeaker/headphone output requires an audible check at the host.
+
+## Versioning and release checks
+
+Edit `src/vion/version.py` for the semantic version, monotonically increasing Apple build number and immutable bundle identifier. The build writes the numeric marketing version into CFBundleShortVersionString, the build number into CFBundleVersion and the full semantic version into VIONSemanticVersion. This preserves the prerelease label in VION even though Apple's marketing version must use three numeric components. The Python/UI version, image name and Git release tag use the semantic version.
+
+Create the matching local tag on the verified commit and extract its section from CHANGELOG.md for the release notes. Keep the DMG outside Git history. The generated SHA-256 file uses the DMG basename, so placing both files in one directory allows `shasum -a 256 -c VION-0.2.2-arm64.dmg.sha256`. Publishing a GitHub Release and uploading its assets require approval.

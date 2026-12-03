@@ -83,3 +83,10 @@ Commit fe8999b verified ARM64 Qt framebuffer playback, H.264, HEVC, HLS, MPEG-TS
 - Added About, check and release links in the application menu and Settings. Release notes display as plain text and a release notification can be opened without stopping playback.
 - Live GitHub checks confirmed latest returned HTTP 404 and the public release list returned 200 with no releases. Equal, newer, preview, offline and rate-limited states passed mocked API and native UI verification.
 - The upgrade smoke test replaced a frozen 0.2.1 app with a frozen 0.2.2 app at one temporary Applications path, preserving playlist database, defaults, EPG mappings, favorites, recent history and window geometry in the same isolated profile.
+
+## 0.2.2 final verification
+
+- Twenty-three unit tests and native About smoke checks passed. The real repository had no published release. Simulated responses verified the update link, version verdicts, cache reuse, offline and rate-limit states during video playback.
+- The standard DMG contained VION.app with com.vion.player and 0.2.2 build 202. SHA-256, mounted app signatures and 203 ARM64 binaries verified.
+- Stable and updated packages rendered the controlled HEVC file and HTTP fixtures. The initial live HLS probe failed; the subsequent new/old/new comparison gave 3/3 video with videotoolbox-copy in all three runs. See docs/update-validation-0.2.2.md.
+- Local release tag and release notes prepared. Public release/upload remains pending approval.
