@@ -48,7 +48,7 @@ def read_limited(location, maximum, *, remote=False):
         with httpx.Client(timeout=12, follow_redirects=True, max_redirects=4) as client:
             with client.stream("GET", location, headers={"Accept-Encoding": "identity"}) as response:
                 response.raise_for_status()
-                for chunk in response.iter_bytes(chunk_size=65536):
+                for chunk in response.iter_raw(chunk_size=65536):
                     content.extend(chunk)
                     if len(content) > maximum:
                         raise ValueError("Source exceeds the size limit")

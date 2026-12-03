@@ -129,11 +129,12 @@ class Window(QMainWindow):
         if detail:
             self.status.setText(f"{name} · {detail}")
         if self.args.probe and ("error" in events or elapsed >= self.args.timeout or (
-            self.state["video_output"] and elapsed >= self.state["startup_seconds"] + 0.75
+            self.state["video_output"] and elapsed >= self.state["startup_seconds"] + self.args.hold
         )):
+            self.state["observation_seconds"] = round(elapsed, 3)
             self.state["result"] = (
-                "video_output" if self.state["video_output"] else
-                "engine_error" if "error" in events else "deadline"
+                "engine_error" if "error" in events else
+                "video_output" if self.state["video_output"] else "deadline"
             )
             self.state.update(
                 cpu_percent=round(100 * (time.process_time() - self.cpu_started) / elapsed, 1),
@@ -160,8 +161,11 @@ def main():
     parser.add_argument("--decoder", choices=("videotoolbox-copy", "videotoolbox", "no"))
     parser.add_argument("--probe", action="store_true")
     parser.add_argument("--timeout", type=float, default=15)
+    parser.add_argument("--hold", type=float, default=0.75, help="seconds to observe after first visible output")
     parser.add_argument("--limit", type=int, help="limit the number of channels in this run")
     args = parser.parse_args()
+    if args.timeout <= 0 or args.hold < 0:
+        parser.error("--timeout must be positive and --hold must be nonnegative")
     items = [(path.name, str(path.resolve(strict=True))) for path in args.files]
     if args.playlist:
         items += channels(args.playlist)

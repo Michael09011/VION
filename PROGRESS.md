@@ -17,3 +17,11 @@ Commit fe8999b verified ARM64 Qt framebuffer playback, H.264, HEVC, HLS, MPEG-TS
 - Player settings include volume, mute, themes, hardware decoder selection and bounded reconnect with exponential backoff.
 - Tested background M3U import, search, favorite selection, rendered HTTP HEVC with VideoToolbox and recent playback persistence through the desktop.
 - Next: integrate XMLTV management, programme browsing, diagnostics and current/next indicators.
+
+## Programme guide and desktop polish
+
+- Added XMLTV/GZIP import, bounded decompression, disabled DTDs and external XML resources, source priorities, manual overrides, a dated programme list and current/next programme indicators.
+- Verified the public epg.pw Japan feed with 228 channels and 37,983 programmes. The EPGShare Japan file declares a DTD and was rejected by the parser. Only the verified feed is available as an explicit preset.
+- Added an opt-in bounded logo cache, SVG icon controls, mini-player, aspect/audio/subtitle menus, fullscreen control hiding, and Korean/Japanese translations for the primary controls. Some supporting prompts still use English.
+- Nine automated parser and storage tests passed. Desktop integration confirmed current programme and progress over actual HEVC playback.
+- Next: audit the final ARM64 bundle, verify playback from the mounted DMG, and document remaining stability checks.
