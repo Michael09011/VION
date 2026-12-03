@@ -3,39 +3,10 @@ from contextlib import closing
 from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
-import re
 import sqlite3
 import time
-from urllib.parse import urljoin, urlsplit
 
-MAX_PLAYLIST = 2_000_000
-ATTR = re.compile(r'([\w-]+)="([^"]*)"')
-
-
-def is_web_url(value):
-    if not isinstance(value, str) or any(ord(char) < 32 for char in value):
-        return False
-    try:
-        url = urlsplit(value)
-        return url.scheme in {"http", "https"} and bool(url.hostname) and 0 < (url.port or 80) <= 65535
-    except ValueError:
-        return False
-
-
-@dataclass(frozen=True)
-class Channel:
-    key: str
-    name: str
-    url: str
-    logo: str = ""
-    category: str = ""
-    country: str = ""
-    description: str = ""
-    stream_type: str = ""
-    epg_id: str = ""
-    tvg_id: str = ""
-    live: bool = True
-    featured: bool = False
+from .playlist import MAX_PLAYLIST, Channel, Playlist, address, decode_playlist, is_web_url, parse_playlist
 
 
 def read_limited(location, maximum, *, remote=False):
@@ -60,97 +31,33 @@ def read_limited(location, maximum, *, remote=False):
     return data, ""
 
 
-def parse_playlist(raw, base=""):
-    if len(raw) > MAX_PLAYLIST:
-        raise ValueError("Playlist exceeds 2 MB")
-    document = raw.decode("utf-8-sig").lstrip()
-    if document.startswith("#EXTM3U"):
-        items = parse_m3u(document, base)
-    else:
-        items = parse_json(document)
-    # Preserve distinct provider IDs even when two entries share a stream.
-    channels = {item.key: item for item in items}
-    if not channels:
-        raise ValueError("The playlist contains no supported channels")
-    return list(channels.values())
-
-
-def parse_json(document):
-    payload = json.loads(document)
-    if isinstance(payload, list):
-        rows, categories = payload, []
-    elif isinstance(payload, dict):
-        rows, categories = payload.get("channels"), payload.get("categories", [])
-    else:
-        raise ValueError("Expected a channel list or an object with channels")
-    if not isinstance(rows, list) or not isinstance(categories, list):
-        raise ValueError("Invalid channels or categories")
-    labels = {
-        str(row["id"]): str(row.get("name", row["id"]))
-        for row in categories if isinstance(row, dict) and "id" in row
-    }
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        name, url = row.get("name"), row.get("stream_url")
-        if not isinstance(name, str) or not name.strip() or not is_web_url(url):
-            continue
-        category = str(row.get("category_id") or "")
-        yield Channel(
-            str(row.get("id") or url), name.strip(), url,
-            str(row.get("logo") or ""), labels.get(category, category),
-            str(row.get("country") or ""), str(row.get("description") or ""),
-            str(row.get("stream_type") or ""), str(row.get("epg_id") or ""),
-            str(row.get("tvg_id") or ""), row.get("live", True) is not False,
-            row.get("featured") is True,
-        )
-
-
-def parse_m3u(document, base):
-    lines = document.splitlines()
-    if any(line.upper().startswith(("#EXT-X-TARGETDURATION:", "#EXT-X-STREAM-INF:")) for line in lines):
-        if not base:
-            raise ValueError("Register an HLS playlist as a direct stream URL")
-        yield Channel(base, Path(urlsplit(base).path).stem or "HLS", base, stream_type="hls")
-        return
-    attributes, name = {}, ""
-    for raw in lines[1:]:
-        line = raw.strip()
-        if line.startswith("#EXTINF:"):
-            header, _, title = split_metadata(line)
-            attributes = dict(ATTR.findall(header))
-            name = title.strip() or attributes.get("tvg-name", "")
-        elif line and not line.startswith("#"):
-            url = urljoin(base, line) if base else line
-            if is_web_url(url):
-                tvg_id = attributes.get("tvg-id", "")
-                logo = attributes.get("tvg-logo", "")
-                yield Channel(
-                    url, name or urlsplit(url).hostname, url,
-                    urljoin(base, logo) if base and logo else logo,
-                    attributes.get("group-title", ""), attributes.get("tvg-country", ""),
-                    tvg_id=tvg_id,
-                )
-            attributes, name = {}, ""
-
-
-def split_metadata(line):
-    quoted = False
-    for index, char in enumerate(line):
-        if char == '"':
-            quoted = not quoted
-        if char == "," and not quoted:
-            return line[:index], ",", line[index + 1:]
-    return line, "", ""
+def fetch_playlist(kind, location, name="", expected="auto"):
+    if kind == "direct":
+        url = address(location)
+        if not url:
+            raise ValueError("Enter a supported stream URL")
+        return Playlist("direct", [Channel("manual", name, url)], 1)
+    raw, base = read_limited(location, MAX_PLAYLIST, remote=kind == "remote")
+    return decode_playlist(raw, base, expected)
 
 
 def load_source(kind, location, name=""):
-    if kind == "direct":
-        if not is_web_url(location):
-            raise ValueError("Enter a valid HTTP or HTTPS URL")
-        return [Channel("manual", name, location)]
-    raw, base = read_limited(location, MAX_PLAYLIST, remote=kind == "remote")
-    return parse_playlist(raw, base)
+    return fetch_playlist(kind, location, name).channels
+
+
+@dataclass(frozen=True)
+class Source:
+    id: int
+    name: str
+    kind: str
+    location: str
+    format: str
+    expected: str
+    headers: dict
+    updated: float | None
+    error: str
+    count: int
+    skipped: int
 
 
 @dataclass(frozen=True)
@@ -181,17 +88,28 @@ class Library:
                     UNIQUE(source, provider_key)
                 );
             """)
+            # Existing source and channel IDs remain valid for favorites, history and EPG.
+            db.execute("BEGIN IMMEDIATE")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(sources)")}
+            for name, declaration in {
+                "format": "TEXT NOT NULL DEFAULT ''", "expected": "TEXT NOT NULL DEFAULT 'auto'",
+                "headers": "TEXT NOT NULL DEFAULT '{}'", "updated": "REAL",
+                "error": "TEXT NOT NULL DEFAULT ''", "position": "INTEGER NOT NULL DEFAULT 0",
+                "skipped": "INTEGER NOT NULL DEFAULT 0",
+            }.items():
+                if name not in columns:
+                    db.execute(f"ALTER TABLE sources ADD COLUMN {name} {declaration}")
 
     def connect(self):
         db = sqlite3.connect(self.path)
         db.execute("PRAGMA foreign_keys=ON")
         return db
 
-    def save(self, name, kind, location, channels, source_id=None):
+    def save(self, name, kind, location, channels, source_id=None, *, format_=None, expected=None, headers=None, skipped=0):
         with closing(self.connect()) as db, db:
             if source_id is None:
                 source_id = db.execute(
-                    "INSERT INTO sources(name, kind, location) VALUES (?, ?, ?)", (name, kind, location)
+                    "INSERT INTO sources(name, kind, location, position) VALUES (?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM sources))", (name, kind, location)
                 ).lastrowid
             else:
                 if not db.execute(
@@ -209,7 +127,40 @@ class Library:
                 "DELETE FROM channels WHERE source=? AND active=0 AND favorite=0 AND watched IS NULL",
                 (source_id,),
             )
+            db.execute("""
+                UPDATE sources SET format=COALESCE(?,format), expected=COALESCE(?,expected),
+                    headers=COALESCE(?,headers), updated=?, error='', skipped=? WHERE id=?
+            """, (format_, expected, json.dumps(headers) if headers is not None else None, time.time(), skipped, source_id))
         return source_id
+
+    def playlists(self):
+        with closing(self.connect()) as db:
+            rows = db.execute("""
+                SELECT id, name, kind, location, format, expected, headers, updated, error,
+                    (SELECT COUNT(*) FROM channels WHERE source=sources.id AND active=1), skipped
+                FROM sources ORDER BY position,id
+            """).fetchall()
+        return [Source(*row[:6], json.loads(row[6]), *row[7:]) for row in rows]
+
+    def rename(self, identifier, name):
+        with closing(self.connect()) as db, db:
+            db.execute("UPDATE sources SET name=? WHERE id=?", (name, identifier))
+
+    def source_error(self, identifier, error):
+        with closing(self.connect()) as db, db:
+            db.execute("UPDATE sources SET error=? WHERE id=?", (error, identifier))
+
+    def move(self, identifier, offset):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            ids = [row[0] for row in db.execute("SELECT id FROM sources ORDER BY position,id")]
+            if identifier not in ids:
+                return
+            current = ids.index(identifier)
+            target = current + offset
+            if 0 <= target < len(ids):
+                ids[current], ids[target] = ids[target], ids[current]
+                db.executemany("UPDATE sources SET position=? WHERE id=?", enumerate(ids, 1))
 
     def sources(self):
         with closing(self.connect()) as db:

@@ -51,3 +51,11 @@ Commit fe8999b verified ARM64 Qt framebuffer playback, H.264, HEVC, HLS, MPEG-TS
 - On the packaged build, three existing 1080p HEVC IPTV channels rendered using videotoolbox-copy and reported active VION CoreAudio output. The mounted build advanced video and audio for 150.692 seconds without reported buffering or engine error.
 - A valid 12-bit 4:4:4 HEVC fixture produced a VideoToolbox error and rendered using software decoding under the same default setting. Fullscreen hover/hide and continued rendering also passed.
 - Remaining: physical speaker/headphone listening check, multi-hour soak and another physical Mac. The local bundle is ad-hoc signed and not notarized.
+
+## 0.2.1 playlist and compatibility investigation
+
+- Preserved 0f5116e with the v0.2.0-stable tag and began work on v0.2.1.
+- Reviewed VidLync source read-only. Its parser supports legacy JSON field aliases, source-relative URLs, metadata-only channel aliases and per-entry M3U User-Agent/Referer. Its built-in playback and separate mpv adapter were inspected without launching Electron.
+- The supplied Japan and Korea M3U URLs were HTTP 200. The supplied JP JSON GitHub Raw URL was HTTP 404. The previously provided local JSON imported 58 of 58 channels in both VION versions and the VidLync parser.
+- Added robust JSON and M3U ingestion, per-source migration, and validated per-file libmpv request headers. Same-snapshot Japan M3U playback improved from 13/18 to 17/18. Removing Referer alone reproduced the four fixed failures in the new engine.
+- MNB World remains unresolved in this build. The endpoint returned DASH MPD and the current FFmpeg build does not list a DASH manifest demuxer.

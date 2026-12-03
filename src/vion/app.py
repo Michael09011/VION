@@ -5,7 +5,6 @@ from pathlib import Path
 import resource
 import sys
 import time
-from urllib.parse import urlsplit
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QSurfaceFormat
@@ -18,18 +17,9 @@ from .version import VERSION
 
 
 def channels(path):
-    with path.open("rb") as source:
-        raw = source.read(2_000_001)
-    if len(raw) > 2_000_000:
-        raise ValueError("Playlist exceeds 2 MB")
-    rows = json.loads(raw)["channels"]
-    result = []
-    for row in rows:
-        name, url = row["name"], row["stream_url"]
-        parsed = urlsplit(url)
-        if parsed.scheme in {"http", "https"} and parsed.hostname:
-            result.append((name, url))
-    return result
+    from .library import load_source
+
+    return [(row.name, row.url, row.headers) for row in load_source("local", str(path)) if row.url]
 
 
 class Window(QMainWindow):
@@ -80,7 +70,7 @@ class Window(QMainWindow):
 
     def play(self, index):
         self.index = index
-        name, uri = self.items[index]
+        name, uri, *options = self.items[index]
         self.started = time.monotonic()
         self.cpu_started = time.process_time()
         self.state = {
@@ -88,7 +78,7 @@ class Window(QMainWindow):
         }
         self.playback_started = False
         self.status.setText(f"{name} · Connecting")
-        self.engine.command("loadfile", uri, "replace")
+        self.engine.load(uri, options[0] if options else {})
 
     def fail(self, message):
         self.status.setText(message)
@@ -107,9 +97,9 @@ class Window(QMainWindow):
         self.state["buffering"] |= buffering
         self.state["media_opened"] |= "file_loaded" in events
         self.playback_started |= "playback_restart" in events
-        for diagnostic in ("software_fallback", "hardware_decode_error"):
+        for diagnostic in ("software_fallback", "hardware_decode_error", "http_status", "network_error"):
             if diagnostic in events:
-                self.state[diagnostic] = True
+                self.state[diagnostic] = events[diagnostic]
         if "error" in events:
             self.state["engine_error"] = events["error"]
         if self.playback_started and prop("video-out-params/w") and self.video.isValid():

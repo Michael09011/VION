@@ -1,5 +1,6 @@
 """Minimal libmpv client and OpenGL Render API binding."""
 import ctypes as C
+import re
 import sys
 from pathlib import Path
 
@@ -31,6 +32,25 @@ class LogMessage(C.Structure):
     _fields_ = [(name, C.c_char_p) for name in ("prefix", "level", "text")]
 
 
+class Node(C.Structure):
+    pass
+
+
+class NodeList(C.Structure):
+    _fields_ = [("count", C.c_int), ("values", C.POINTER(Node)), ("keys", C.POINTER(C.c_char_p))]
+
+
+class NodeValue(C.Union):
+    _fields_ = [("string", C.c_char_p), ("integer", C.c_int64), ("items", C.POINTER(NodeList))]
+
+
+Node._fields_ = [("value", NodeValue), ("format", C.c_int)]
+
+
+def string_node(value):
+    return Node(NodeValue(string=value.encode()), 1)
+
+
 class EndFile(C.Structure):
     _fields_ = [("reason", C.c_int), ("error", C.c_int)]
 
@@ -50,6 +70,7 @@ class Engine:
             "create": (Pointer,),
             "initialize": (C.c_int, Pointer),
             "set_option_string": (C.c_int, Pointer, C.c_char_p, C.c_char_p),
+            "command_node_async": (C.c_int, Pointer, C.c_uint64, C.POINTER(Node)),
             "command_async": (C.c_int, Pointer, C.c_uint64, C.POINTER(C.c_char_p)),
             "get_property_string": (Pointer, Pointer, C.c_char_p),
             "free": (None, Pointer),
@@ -90,6 +111,27 @@ class Engine:
         argv = (C.c_char_p * (len(args) + 1))(*(arg.encode() for arg in args))
         self.check(self.lib.mpv_command_async(self.handle, 0, argv))
 
+    def load(self, url, headers):
+        if not headers:
+            self.command("loadfile", url, "replace")
+            return
+        options = {}
+        for header, option in (("User-Agent", "user-agent"), ("Referer", "referrer")):
+            if header in headers:
+                options[option] = headers[header]
+        if "Origin" in headers:
+            options["http-header-fields"] = "Origin: " + headers["Origin"]
+        keys = (C.c_char_p * len(options))(*(key.encode() for key in options))
+        values = (Node * len(options))(*(string_node(value) for value in options.values()))
+        option_map = NodeList(len(options), values, keys)
+        arguments = (Node * 5)(
+            string_node("loadfile"), string_node(url), string_node("replace"),
+            Node(NodeValue(integer=-1), 4), Node(NodeValue(items=C.pointer(option_map)), 8),
+        )
+        array = NodeList(len(arguments), arguments, None)
+        request = Node(NodeValue(items=C.pointer(array)), 7)
+        self.check(self.lib.mpv_command_node_async(self.handle, 1, C.byref(request)))
+
     def property(self, name):
         pointer = self.lib.mpv_get_property_string(self.handle, name.encode())
         if pointer:
@@ -110,10 +152,19 @@ class Engine:
             if event.id == 2:
                 log = C.cast(event.data, C.POINTER(LogMessage)).contents
                 text = (log.text or b"").lower()
-                if b"falling back to software decoding" in text:
+                code = re.search(rb"(?:http (?:error|[0-9.]+[ :]+)|status(?: code)?[ :]+|returned error: )([45][0-9][0-9])\b", text)
+                if code:
+                    yield "http_status", int(code[1])
+                elif b"certificate" in text and (b"fail" in text or b"verify" in text):
+                    yield "network_error", "TLS certificate verification"
+                elif b"connection timed out" in text or b"operation timed out" in text:
+                    yield "network_error", "Network timeout"
+                elif b"falling back to software decoding" in text:
                     yield "software_fallback", True
                 elif b"videotoolbox" in text and (b"fail" in text or b"error" in text):
                     yield "hardware_decode_error", True
+            elif event.id == 5 and event.reply == 1 and event.error < 0:
+                yield "error", self.lib.mpv_error_string(event.error).decode()
             elif event.id == 8:
                 yield "file_loaded", None
             elif event.id == 21:
