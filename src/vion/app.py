@@ -11,8 +11,10 @@ from PySide6.QtCore import QTimer
 from PySide6.QtGui import QSurfaceFormat
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMainWindow, QPushButton, QVBoxLayout, QWidget
 
+from .audio import process_output_active
 from .mpv import Engine
 from .player import Video
+from .version import VERSION
 
 
 def channels(path):
@@ -105,6 +107,9 @@ class Window(QMainWindow):
         self.state["buffering"] |= buffering
         self.state["media_opened"] |= "file_loaded" in events
         self.playback_started |= "playback_restart" in events
+        for diagnostic in ("software_fallback", "hardware_decode_error"):
+            if diagnostic in events:
+                self.state[diagnostic] = True
         if "error" in events:
             self.state["engine_error"] = events["error"]
         if self.playback_started and prop("video-out-params/w") and self.video.isValid():
@@ -114,6 +119,8 @@ class Window(QMainWindow):
                     "width": "width", "height": "height", "fps": "container-fps",
                     "hwdec": "hwdec-current", "audio_device": "current-ao",
                     "av_sync_seconds": "avsync", "container": "file-format",
+                    "audio_position": "audio-pts", "audio_output_format": "audio-out-params/format",
+                    "playback_position": "time-pos",
                 }.items()
             })
             if self.args.probe and not self.state["video_output"]:
@@ -124,10 +131,7 @@ class Window(QMainWindow):
                               for y in range(frame.height() // 4, frame.height() * 3 // 4, max(1, frame.height() // 12))}
                     if len(colors) > 1 or (colors and next(iter(colors)) & 0xFFFFFF):
                         self.state.update(video_output=True, startup_seconds=round(elapsed, 3))
-        name = self.state["channel"]
-        detail = self.state.get("engine_error") or ("Buffering" if buffering else self.state.get("hwdec"))
-        if detail:
-            self.status.setText(f"{name} · {detail}")
+        self.display_state(buffering)
         if self.args.probe and ("error" in events or elapsed >= self.args.timeout or (
             self.state["video_output"] and elapsed >= self.state["startup_seconds"] + self.args.hold
         )):
@@ -139,13 +143,20 @@ class Window(QMainWindow):
             self.state.update(
                 cpu_percent=round(100 * (time.process_time() - self.cpu_started) / elapsed, 1),
                 process_peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-                audible_output="manual verification required",
+                coreaudio_process_output_active=process_output_active(),
+                audible_output="manual listening required",
             )
             print(json.dumps(self.state, ensure_ascii=False), flush=True)
             if self.index + 1 < len(self.items):
                 self.play(self.index + 1)
             else:
                 self.close()
+
+    def display_state(self, buffering):
+        name = self.state["channel"]
+        detail = self.state.get("engine_error") or ("Buffering" if buffering else self.state.get("hwdec"))
+        if detail:
+            self.status.setText(f"{name} · {detail}")
 
     def closeEvent(self, event):
         self.timer.stop()
@@ -183,8 +194,11 @@ def main():
     app = QApplication([sys.argv[0]])
     app.setOrganizationName("VION")
     app.setApplicationName("VION")
+    app.setApplicationVersion(VERSION)
     if args.probe:
-        window = Window(Engine(args.decoder or "videotoolbox-copy"), items, args)
+        engine = Engine(args.decoder or "videotoolbox-copy")
+        engine.observe_decoder_log()
+        window = Window(engine, items, args)
     else:
         from .desktop import Desktop
 

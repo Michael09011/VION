@@ -27,6 +27,10 @@ class Event(C.Structure):
     ]
 
 
+class LogMessage(C.Structure):
+    _fields_ = [(name, C.c_char_p) for name in ("prefix", "level", "text")]
+
+
 class EndFile(C.Structure):
     _fields_ = [("reason", C.c_int), ("error", C.c_int)]
 
@@ -50,6 +54,7 @@ class Engine:
             "get_property_string": (Pointer, Pointer, C.c_char_p),
             "free": (None, Pointer),
             "error_string": (C.c_char_p, C.c_int),
+            "request_log_messages": (C.c_int, Pointer, C.c_char_p),
             "wait_event": (C.POINTER(Event), Pointer, C.c_double),
             "terminate_destroy": (None, Pointer),
             "render_context_create": (C.c_int, C.POINTER(Pointer), Pointer, C.POINTER(Parameter)),
@@ -94,12 +99,22 @@ class Engine:
                 self.lib.mpv_free(pointer)
         return None
 
+    def observe_decoder_log(self):
+        self.check(self.lib.mpv_request_log_messages(self.handle, b"v"))
+
     def events(self):
         while True:
             event = self.lib.mpv_wait_event(self.handle, 0).contents
             if event.id == 0:
                 break
-            if event.id == 8:
+            if event.id == 2:
+                log = C.cast(event.data, C.POINTER(LogMessage)).contents
+                text = (log.text or b"").lower()
+                if b"falling back to software decoding" in text:
+                    yield "software_fallback", True
+                elif b"videotoolbox" in text and (b"fail" in text or b"error" in text):
+                    yield "hardware_decode_error", True
+            elif event.id == 8:
                 yield "file_loaded", None
             elif event.id == 21:
                 yield "playback_restart", None

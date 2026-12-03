@@ -34,3 +34,12 @@ Commit fe8999b verified ARM64 Qt framebuffer playback, H.264, HEVC, HLS, MPEG-TS
 - Mounted app rendered HEVC with VideoToolbox during a 60.76-second observation. The installation copy rendered NTV HD, TBS News and TBS HD at 1080p/30fps HEVC using videotoolbox-copy. Real-channel retesting was limited to these three channels.
 - Verified injected HTTP 404 followed by app-driven reconnect and visible HEVC output. Unit tests: 12 passed.
 - Remaining: audible output listening check, an induced VideoToolbox initialization failure, extended multi-hour soak, testing on another Apple Silicon Mac, and completion of the full Korean/Japanese copy. The playlist and EPG controls implement a dated programme list; a graphical multi-channel timeline is pending. Public distribution requires an approved release, completed corresponding-source obligations and any desired notarization.
+
+## 0.2.0 desktop and EPG
+
+- Tagged the stable Alpha at 26a9200 as v0.1.0-alpha. Development uses the v0.2.0 branch.
+- Built an adaptive text/icon rail and collapsible, resizable channel browser. Channel rows show available logos, favorites and current programmes. Player metadata reflects the active stream, codec and dimensions.
+- Added a branded empty view, loading/error status, now/next programme area, native transport controls and full-screen hover controls outside the OpenGL surface.
+- Added a date-driven EPG grid with fixed channel/time headers, programme selection, keyboard navigation and source/mapping diagnostics.
+- Captured and inspected the native application at 1260×760, 790×500 and 600×385 logical points with English, Korean and Japanese UI. Improved the compact filter labels and guide date control after the first pass.
+- All 12 unit tests passed, along with desktop import, search, favorite, programme labels and injected HTTP 404 reconnect.

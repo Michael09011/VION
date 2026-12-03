@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- Redesigned the desktop player with an adjustable channel browser, adaptive sidebar, programme-aware channel rows, branded states and native SVG icon controls.
+- Added a scrollable multi-channel EPG timeline, source statistics, mapping diagnostics and expanded Korean/Japanese localization.
+- Added process-level CoreAudio output and decoder fallback observations to the playback probe.
+- Added a branded icon and version metadata to the ARM64 app bundle.
+
 ## 0.1.0 Alpha
 
 - Added a native macOS player using PySide6 and the libmpv OpenGL Render API with VideoToolbox diagnostics.

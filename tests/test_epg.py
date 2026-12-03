@@ -45,3 +45,8 @@ class GuideTests(unittest.TestCase):
             self.assertEqual(guide.resolve(entry), (source, "ntv", "Manual mapping"))
             start = timestamp("20261204090000 +0000")
             self.assertEqual(guide.schedule(source, "ntv", start, start + 1)[0].title, "Evening news")
+            mapped, = guide.timeline([entry], start, start + 1)
+            row, (programme,), reason, source_name, station = mapped
+            self.assertEqual((row.id, programme.title, reason, source_name, station),
+                             (entry.id, "Evening news", "Manual mapping", "Guide", "ntv"))
+            self.assertEqual(guide.source_stats(), {source: (1, 1)})

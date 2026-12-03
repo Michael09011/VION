@@ -3,43 +3,22 @@ from pathlib import Path
 from datetime import datetime
 import time
 
-from PySide6.QtCore import QEvent, QObject, QRunnable, QSettings, QStandardPaths, QThreadPool, QTimer, Qt, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QLibraryInfo, QObject, QRunnable, QSettings, QSize, QStandardPaths, QThreadPool, QTimer, QTranslator, Qt, Signal
+from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog,
+    QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
-    QProgressBar, QSlider, QSplitter, QVBoxLayout, QWidget,
+    QProgressBar, QSizePolicy, QSlider, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from .app import Window
+from .appearance import BRAND_PATH, FAVORITE_ROLE, PROGRAMME_ROLE, ChannelDelegate, apply_palette
 from .epg import Guide
 from .icons import icon
 from .i18n import translate
-from .library import Library, load_source
+from .library import Library, is_web_url, load_source
 from .logos import Logos
 from .mpv import Engine
-
-THEME = """
-QMainWindow, QDialog, QWidget#workspace { background: @base; color: @text; }
-QWidget { color: @text; font-size: 13px; }
-QFrame#navigation, QFrame#browser { background: @panel; border-radius: 10px; }
-QLabel#brand { font-size: 23px; font-weight: 700; color: @accent; }
-QLabel#title { font-size: 19px; font-weight: 600; }
-QLabel#status { color: @muted; padding: 3px 0; }
-QPushButton, QComboBox, QLineEdit { background: @control; border: 0; border-radius: 6px; padding: 7px 10px; }
-QPushButton:hover, QComboBox:hover { background: @hover; }
-QPushButton:checked, QListWidget::item:selected { background: @selection; color: @text; }
-QPushButton:focus, QLineEdit:focus { border: 1px solid @accent; }
-QListWidget { border: 0; background: transparent; outline: 0; }
-QListWidget::item { padding: 9px 8px; border-radius: 5px; }
-QListWidget::item:hover { background: @hover; }
-QComboBox QAbstractItemView { background: @panel; selection-background-color: @selection; }
-"""
-PALETTES = {
-    "Dark": ("#101216", "#191c22", "#f0f4fc", "#9dacbf", "#8cbaff", "#242a34", "#303947", "#23446c"),
-    "Light": ("#edf1f7", "#ffffff", "#15243a", "#475c77", "#245caa", "#e4ebf5", "#d4e0f0", "#bad6fc"),
-}
-
 
 class Result(QObject):
     complete = Signal(object, object)
@@ -61,7 +40,7 @@ class SourceTask(QRunnable):
         except (OSError, ValueError):
             self.result.complete.emit(None, "The source could not be read or contained no supported channels.")
         except Exception as error:
-            self.result.complete.emit(None, f"Source update failed ({type(error).__name__}).")
+            self.result.complete.emit(None, ("Source update failed", type(error).__name__))
 
 
 def panel(name):
@@ -110,132 +89,274 @@ class Desktop(Window):
         self.status.setParent(None)
         old.deleteLater()
 
+        self.qt_translator = QTranslator(self)
+        if self.language in {"ko", "ja"} and self.qt_translator.load(
+            f"qtbase_{self.language}", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+        ):
+            QApplication.instance().installTranslator(self.qt_translator)
+        self.build_workspace()
+        self.volume(self.volume_slider.value())
+        self.select("Home")
+        self.refresh_programme_labels()
+        self.apply_theme()
+        self.guide_clock = QTimer(self, interval=60_000)
+        self.guide_clock.timeout.connect(self.refresh_programme_labels)
+        self.guide_clock.start()
+        self.refresh_clock = QTimer(self, interval=3_600_000)
+        self.refresh_clock.timeout.connect(self.refresh_due_guides)
+        self.refresh_clock.start()
+        QTimer.singleShot(1500, self.refresh_due_guides)
+
+    def build_workspace(self):
         shell = QWidget()
         shell.setObjectName("workspace")
         layout = QHBoxLayout(shell)
-        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setContentsMargins(0, 0, 0, 0)
         self.split = QSplitter(Qt.Orientation.Horizontal)
+        self.split.setHandleWidth(5)
+        self.split.setChildrenCollapsible(False)
         layout.addWidget(self.split)
-        self.navigation, nav = panel("navigation")
-        brand = QLabel("VION")
-        brand.setObjectName("brand")
-        nav.addWidget(brand)
         self.sections = {}
         self.icon_buttons = {}
-        for section, glyph in zip(("Home", "Channels", "Favorites", "Recent"), ("home", "channels", "favorite", "recent")):
-            button = QPushButton(self.t(section), checkable=True)
-            button.clicked.connect(lambda checked, value=section: self.select(value))
-            nav.addWidget(button)
-            self.sections[section] = button
-            self.icon_buttons[button] = glyph
-        for label, action, glyph in (
-            ("Programme guide", self.open_guide, "guide"), ("IPTV sources", self.sources, "sources"),
-        ):
-            button = self.button(label, action)
-            self.icon_buttons[button] = glyph
-            nav.addWidget(button)
-        nav.addStretch()
-        nav.addWidget(self.button("Settings", self.preferences))
-        nav.addWidget(self.button("Diagnostics", self.diagnostics))
-        self.split.addWidget(self.navigation)
-
-        center = QWidget()
-        body = QVBoxLayout(center)
-        body.setContentsMargins(8, 0, 8, 0)
-        self.title = QLabel("Watch beyond.")
-        self.title.setTextFormat(Qt.TextFormat.PlainText)
-        self.title.setObjectName("title")
-        body.addWidget(self.title)
-        body.addWidget(self.video, 1)
-        self.status.setObjectName("status")
-        self.status.setTextFormat(Qt.TextFormat.PlainText)
-        body.addWidget(self.status)
-        self.programme = QLabel()
-        self.programme.setTextFormat(Qt.TextFormat.PlainText)
-        body.addWidget(self.programme)
-        self.programme_progress = QProgressBar(maximum=100, textVisible=False)
-        self.programme_progress.setFixedHeight(3)
-        body.addWidget(self.programme_progress)
-        self.programme_progress.hide()
-        self.controls = QWidget()
-        controls = QHBoxLayout(self.controls)
-        controls.setContentsMargins(0, 0, 0, 0)
-        for label, action, glyph in [
-            ("Previous channel", lambda: self.step(-1), "previous"),
-            ("Play / Pause", self.pause, "pause"), ("Stop", self.stop, "stop"),
-            ("Next channel", lambda: self.step(1), "next"),
-            ("Mute", lambda: self.engine.command("cycle", "mute"), "volume"),
-        ]:
-            button = self.button("", action)
-            button.setToolTip(self.t(label))
-            button.setAccessibleName(self.t(label))
-            self.icon_buttons[button] = glyph
-            controls.addWidget(button)
-        volume = QSlider(Qt.Orientation.Horizontal, minimum=0, maximum=100)
-        volume.setAccessibleName(self.t("Volume"))
-        volume.setMaximumWidth(106)
-        volume.setValue(self.settings.value("volume", 80, type=int))
-        volume.valueChanged.connect(self.volume)
-        controls.addWidget(volume)
-        controls.addStretch()
-        playback_menu = QPushButton(self.t("Playback"))
-        playback_menu.setMenu(self.playback_menu(playback_menu))
-        controls.addWidget(playback_menu)
-        full = self.button("", self.fullscreen)
-        full.setToolTip(self.t("Full screen"))
-        full.setAccessibleName(self.t("Full screen"))
-        self.icon_buttons[full] = "full"
-        controls.addWidget(full)
-        body.addWidget(self.controls)
-        self.split.addWidget(center)
-
-        self.browser, listing = panel("browser")
-        toolbar = QHBoxLayout()
-        self.search = QLineEdit(placeholderText=self.t("Search channels"))
-        self.search.setClearButtonEnabled(True)
-        self.search.textChanged.connect(self.filter)
-        toolbar.addWidget(self.search)
-        self.star = self.button("★", self.favorite)
-        self.star.setAccessibleName("Toggle favorite for selected channel")
-        toolbar.addWidget(self.star)
-        listing.addLayout(toolbar)
-        self.category, self.country = QComboBox(), QComboBox()
-        for combo in (self.category, self.country):
-            combo.currentIndexChanged.connect(self.filter)
-            listing.addWidget(combo)
-        self.list = QListWidget()
-        self.list.verticalScrollBar().valueChanged.connect(lambda _: self.request_logos())
-        self.list.itemActivated.connect(lambda item: self.activate(item.data(Qt.ItemDataRole.UserRole)))
-        listing.addWidget(self.list, 1)
-        self.count = QLabel()
-        listing.addWidget(self.count)
-        self.split.addWidget(self.browser)
+        self.rail_buttons = {}
+        self.rail_compact = self.settings.value("rail_compact", False, type=bool)
+        self.programmes = {}
+        self.split.addWidget(self.build_rail())
+        self.split.addWidget(self.build_player())
+        self.split.addWidget(self.build_browser())
         self.split.setStretchFactor(1, 1)
-        self.split.setSizes([155, 690, 280])
+        self.split.setSizes([170, 730, self.settings.value("channel_width", 277, type=int)])
         self.setCentralWidget(shell)
-        for sequence, action in [
-            ("Space", self.pause), ("F", self.fullscreen), ("Esc", self.leave_fullscreen),
-            ("Meta+1", lambda: self.navigation.setVisible(self.navigation.isHidden())),
-            ("Meta+2", lambda: self.browser.setVisible(self.browser.isHidden())),
+        self.browser.setVisible(self.settings.value("channel_panel", True, type=bool))
+        self.sync_rail()
+        for sequence, action, context in [
+            ("Space", self.pause, Qt.ShortcutContext.WidgetShortcut),
+            ("F", self.fullscreen, Qt.ShortcutContext.WidgetShortcut),
+            ("Esc", self.leave_fullscreen, Qt.ShortcutContext.WindowShortcut),
+            ("Meta+1", self.toggle_rail, Qt.ShortcutContext.WindowShortcut),
+            ("Meta+2", self.toggle_browser, Qt.ShortcutContext.WindowShortcut),
         ]:
-            shortcut = QShortcut(QKeySequence(sequence), self.video)
-            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+            shortcut = QShortcut(QKeySequence(sequence), self.video if context == Qt.ShortcutContext.WidgetShortcut else self)
+            shortcut.setContext(context)
             shortcut.activated.connect(action)
         self.fullscreen_timer = QTimer(self, interval=2400, singleShot=True)
         self.fullscreen_timer.timeout.connect(self.hide_controls)
         self.video.setMouseTracking(True)
         self.video.installEventFilter(self)
         self.video.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.volume(volume.value())
-        self.select("Home")
-        self.apply_theme()
-        self.guide_clock = QTimer(self, interval=60_000)
-        self.guide_clock.timeout.connect(self.update_programme)
-        self.guide_clock.start()
-        self.refresh_clock = QTimer(self, interval=3_600_000)
-        self.refresh_clock.timeout.connect(self.refresh_due_guides)
-        self.refresh_clock.start()
-        QTimer.singleShot(1500, self.refresh_due_guides)
+
+    def label(self, text="", name=""):
+        label = QLabel(text)
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setObjectName(name)
+        return label
+
+    def action(self, label, glyph, handler, *, kind="quiet", text=True):
+        button = self.button(label if text else "", handler)
+        button.setObjectName(kind)
+        button.setAccessibleName(self.t(label))
+        button.setToolTip(self.t(label))
+        button.setIconSize(QSize(18, 18))
+        self.icon_buttons[button] = glyph
+        return button
+
+    def build_rail(self):
+        self.navigation, nav = panel("navigation")
+        nav.setContentsMargins(10, 16, 10, 12)
+        nav.setSpacing(3)
+        brand_row = QHBoxLayout()
+        mark = QLabel()
+        mark.setPixmap(QIcon(str(BRAND_PATH)).pixmap(QSize(30, 30), self.devicePixelRatioF()))
+        brand_row.addWidget(mark)
+        self.wordmark = self.label("VION", "brand")
+        brand_row.addWidget(self.wordmark, 1)
+        nav.addLayout(brand_row)
+        nav.addSpacing(14)
+        for section, glyph in (
+            ("Home", "home"), ("Channels", "channels"), ("Favorites", "favorite"), ("Recent", "recent"),
+        ):
+            button = self.action(section, glyph, lambda value=section: self.select(value), kind="rail")
+            button.setCheckable(True)
+            nav.addWidget(button)
+            self.sections[section] = button
+            self.rail_buttons[button] = section
+        nav.addSpacing(9)
+        for label, glyph, callback in (
+            ("Programme guide", "guide", self.open_guide), ("IPTV sources", "sources", self.sources),
+        ):
+            button = self.action(label, glyph, callback, kind="rail")
+            self.rail_buttons[button] = label
+            nav.addWidget(button)
+        nav.addStretch()
+        for label, glyph, callback in (
+            ("Diagnostics", "diagnostics", self.diagnostics), ("Settings", "settings", self.preferences),
+        ):
+            button = self.action(label, glyph, callback, kind="rail")
+            self.rail_buttons[button] = label
+            nav.addWidget(button)
+        return self.navigation
+
+    def build_player(self):
+        center = QWidget()
+        body = QVBoxLayout(center)
+        body.setContentsMargins(14, 12, 14, 12)
+        body.setSpacing(8)
+        self.player_header = QWidget()
+        header = QHBoxLayout(self.player_header)
+        header.setContentsMargins(0, 0, 0, 0)
+        header.addWidget(self.action("Toggle sidebar", "sidebar", self.toggle_rail, text=False))
+        self.title = self.label(self.t("Home"), "title")
+        self.title.setMinimumWidth(0)
+        self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        header.addWidget(self.title, 1)
+        self.badges = [self.label(name="liveBadge"), self.label(name="badge"), self.label(name="badge")]
+        for badge in self.badges:
+            badge.hide()
+            header.addWidget(badge)
+        header.addWidget(self.action("Toggle channel panel", "panel", self.toggle_browser, text=False))
+        body.addWidget(self.player_header)
+
+        self.video_stack = QStackedWidget()
+        self.video.setMinimumSize(1, 1)
+        self.video_stack.addWidget(self.video)
+        self.empty_video = QWidget()
+        self.empty_video.setObjectName("emptyVideo")
+        empty = QVBoxLayout(self.empty_video)
+        empty.setContentsMargins(12, 12, 12, 12)
+        empty.addStretch()
+        mark = QLabel()
+        mark.setPixmap(QIcon(str(BRAND_PATH)).pixmap(QSize(62, 62), self.devicePixelRatioF()))
+        empty.addWidget(mark, 0, Qt.AlignmentFlag.AlignHCenter)
+        empty.addWidget(self.label("Watch beyond.", "panelTitle"), 0, Qt.AlignmentFlag.AlignHCenter)
+        message = self.label(self.t("Choose a channel or add an IPTV source."), "secondary")
+        message.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        message.setWordWrap(True)
+        empty.addWidget(message, 0, Qt.AlignmentFlag.AlignHCenter)
+        empty.addWidget(self.button("IPTV sources", self.sources), 0, Qt.AlignmentFlag.AlignHCenter)
+        empty.addStretch()
+        self.video_stack.addWidget(self.empty_video)
+        body.addWidget(self.video_stack, 1)
+
+        self.status.setObjectName("status")
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        body.addWidget(self.status)
+        self.controls = QWidget()
+        controls = QHBoxLayout(self.controls)
+        controls.setContentsMargins(0, 0, 0, 0)
+        controls.setSpacing(6)
+        for label, handler, glyph in (
+            ("Previous channel", lambda: self.step(-1), "previous"),
+            ("Play / Pause", self.pause, "pause"),
+            ("Stop", self.stop, "stop"),
+            ("Next channel", lambda: self.step(1), "next"),
+            ("Mute", lambda: self.engine.command("cycle", "mute"), "volume"),
+        ):
+            button = self.action(label, glyph, handler, kind="primary" if glyph == "pause" else "transport", text=False)
+            controls.addWidget(button)
+        self.volume_slider = QSlider(Qt.Orientation.Horizontal, minimum=0, maximum=100)
+        self.volume_slider.setAccessibleName(self.t("Volume"))
+        self.volume_slider.setFixedWidth(73)
+        self.volume_slider.setValue(self.settings.value("volume", 80, type=int))
+        self.volume_slider.valueChanged.connect(self.volume)
+        controls.addWidget(self.volume_slider)
+        controls.addStretch()
+        playback_menu = QPushButton(self.t("Playback"))
+        playback_menu.setObjectName("quiet")
+        playback_menu.setMenu(self.playback_menu(playback_menu))
+        controls.addWidget(playback_menu)
+        controls.addWidget(self.action("Full screen", "full", self.fullscreen, kind="transport", text=False))
+        body.addWidget(self.controls)
+
+        self.programme_card, card = panel("programmeCard")
+        card.setContentsMargins(11, 7, 11, 7)
+        card.setSpacing(4)
+        captions = QHBoxLayout()
+        self.programme = self.label()
+        self.programme.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.next_programme = self.label(name="secondary")
+        self.next_programme.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        captions.addWidget(self.programme, 3)
+        captions.addWidget(self.next_programme, 2)
+        card.addLayout(captions)
+        self.programme_progress = QProgressBar(maximum=100, textVisible=False)
+        self.programme_progress.setFixedHeight(3)
+        card.addWidget(self.programme_progress)
+        self.programme_progress.hide()
+        self.programme_card.hide()
+        body.addWidget(self.programme_card)
+        return center
+
+    def build_browser(self):
+        self.browser, listing = panel("browser")
+        self.browser.setMinimumWidth(190)
+        listing.setContentsMargins(12, 13, 12, 10)
+        listing.setSpacing(7)
+        toolbar = QHBoxLayout()
+        self.browser_heading = self.label("", "panelTitle")
+        toolbar.addWidget(self.browser_heading, 1)
+        self.star = self.action("Toggle favorite for selected channel", "favorite", self.favorite, text=False)
+        toolbar.addWidget(self.star)
+        listing.addLayout(toolbar)
+        self.search = QLineEdit(placeholderText=self.t("Search channels"))
+        self.search.setObjectName("channelSearch")
+        self.search.setClearButtonEnabled(True)
+        self.search_action = self.search.addAction(QIcon(), QLineEdit.ActionPosition.LeadingPosition)
+        self.search.textChanged.connect(self.filter)
+        listing.addWidget(self.search)
+        filters = QHBoxLayout()
+        self.category, self.country = QComboBox(), QComboBox()
+        self.category.setAccessibleName(self.t("All categories"))
+        self.country.setAccessibleName(self.t("All countries"))
+        for combo in (self.category, self.country):
+            combo.setMinimumWidth(0)
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.currentIndexChanged.connect(self.filter)
+            filters.addWidget(combo, 1)
+        listing.addLayout(filters)
+        self.list = QListWidget()
+        self.list.setUniformItemSizes(True)
+        self.list.setMouseTracking(True)
+        self.channel_delegate = ChannelDelegate(self.list)
+        self.list.setItemDelegate(self.channel_delegate)
+        self.list.verticalScrollBar().valueChanged.connect(lambda _: self.request_logos())
+        self.list.itemActivated.connect(lambda item: self.activate(item.data(Qt.ItemDataRole.UserRole)))
+        listing.addWidget(self.list, 1)
+        self.channel_empty = self.label(name="secondary")
+        self.channel_empty.setWordWrap(True)
+        self.channel_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        listing.addWidget(self.channel_empty, 1)
+        self.count = self.label(name="channelCount")
+        listing.addWidget(self.count)
+        return self.browser
+
+    def toggle_rail(self):
+        if self.width() >= 940:
+            self.rail_compact = not self.rail_compact
+            self.navigation.show()
+        if self.width() < 940:
+            # At compact widths the rail stays icon-only to reserve space for video.
+            self.navigation.setVisible(self.navigation.isHidden())
+        self.sync_rail()
+
+    def sync_rail(self):
+        compact = self.width() < 940 or self.rail_compact
+        self.navigation.setFixedWidth(58 if compact else 167)
+        self.wordmark.setVisible(not compact)
+        for button, label in self.rail_buttons.items():
+            button.setText("" if compact else self.t(label))
+
+    def toggle_browser(self):
+        if not self.isFullScreen():
+            self.browser.setVisible(self.browser.isHidden())
+            self.settings.setValue("channel_panel", self.browser.isVisible())
+            if self.browser.isVisible():
+                self.request_logos()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "rail_buttons") and hasattr(self, "wordmark"):
+            self.sync_rail()
 
     def open_guide(self):
         from .guide_ui import open_guide
@@ -250,21 +371,46 @@ class Desktop(Window):
         entry = next((entry for entry in self.entries if entry.id == self.current), None)
         if entry is None:
             self.programme.clear()
+            self.next_programme.clear()
+            self.programme_card.hide()
             return
         source, station, _ = self.guide.resolve(entry)
         now = int(time.time())
         rows = self.guide.schedule(source, station, now, now + 86_400) if station else []
         current = next((row for row in rows if row.start <= now < row.stop), None)
         following = next((row for row in rows if row.start > now), None)
-        labels = []
+        self.programme_card.show()
+        self.next_programme.clear()
+        self.programme.setText(self.t("No programme information"))
         if current:
-            labels.append(f"{self.t('Now')}  {current.title}")
+            self.programme.setText(f"{self.t('Now')}  {current.title}")
             self.programme_progress.setValue(int(100 * (now - current.start) / (current.stop - current.start)))
             self.programme_progress.show()
         if following:
             clock = datetime.fromtimestamp(following.start).strftime("%H:%M")
-            labels.append(f"{self.t('Next')}  {clock}  {following.title}")
-        self.programme.setText("    ·    ".join(labels) or self.t("No programme information"))
+            self.next_programme.setText(f"{self.t('Next')}  {clock}  {following.title}")
+
+    def refresh_programme_labels(self):
+        self.update_programme()
+        if getattr(self, "programme_job", None) or not self.entries:
+            return
+        from .guide_ui import TimelineTask
+
+        now = int(time.time())
+        task = TimelineTask(self.guide, self.entries, now, now + 1)
+        self.programme_job = task
+
+        def complete(rows, error):
+            self.programme_job = None
+            if not error:
+                self.programmes = {
+                    entry.id: programmes[-1].title
+                    for entry, programmes, *_ in rows if programmes
+                }
+                self.filter()
+
+        task.result.complete.connect(complete, Qt.ConnectionType.QueuedConnection)
+        self.pool.start(task)
 
     def refresh_due_guides(self):
         from .guide_ui import GuideTask
@@ -287,28 +433,31 @@ class Desktop(Window):
     def guide_refresh_finished(self, token, error):
         self.tasks.pop(token, None)
         if not error:
-            self.update_programme()
+            self.refresh_programme_labels()
 
     def t(self, text):
         return translate(self.language, text)
 
+    def error_text(self, error, success):
+        if isinstance(error, tuple):
+            key, details = error
+            return f"{self.t(key)} ({details})"
+        return self.t(error or success)
+
     def button(self, label, action):
         button = QPushButton(self.t(label))
-        button.clicked.connect(action)
+        button.clicked.connect(lambda: action())
         return button
 
     def apply_theme(self):
         theme = self.settings.value("theme", "Dark")
         if theme == "System":
             theme = "Dark" if self.palette().window().color().lightness() < 128 else "Light"
-        style = THEME
-        for token, color in zip(
-            ("base", "panel", "text", "muted", "accent", "control", "hover", "selection"),
-            PALETTES.get(theme, PALETTES["Dark"]),
-        ):
-            style = style.replace("@" + token, color)
-        self.setStyleSheet(style)
-        colors = PALETTES.get(theme, PALETTES["Dark"])
+        colors = self.ui_colors = apply_palette(self, theme)
+        self.channel_delegate.colors = colors
+        self.list.viewport().update()
+        self.setWindowIcon(QIcon(str(BRAND_PATH)))
+        self.search_action.setIcon(icon("search", colors[3]))
         for button, glyph in self.icon_buttons.items():
             button.setIcon(icon(glyph, colors[2]))
 
@@ -323,10 +472,12 @@ class Desktop(Window):
                     if item.data(Qt.ItemDataRole.UserRole) == last:
                         self.list.setCurrentItem(item)
                         break
-            self.status.setText(self.t("Choose a channel or add an IPTV source."))
+            self.status.clear()
+            self.video_stack.setCurrentWidget(self.empty_video)
 
     def select(self, mode):
         self.mode = mode
+        self.browser_heading.setText(self.t("Channels" if mode == "Home" else mode))
         for name, button in self.sections.items():
             button.setChecked(name == mode)
         self.reload()
@@ -334,7 +485,7 @@ class Desktop(Window):
     def reload(self):
         self.entries = self.library.entries()
         for combo, label, field in (
-            (self.category, "All categories", "category"), (self.country, "All countries", "country")
+            (self.category, "Category", "category"), (self.country, "Country", "country")
         ):
             current = combo.currentData()
             combo.blockSignals(True)
@@ -373,7 +524,9 @@ class Desktop(Window):
             if key in duplicates and row.id != selected:
                 continue
             duplicates.add(key)
-            item = QListWidgetItem(("★  " if row.favorite else "") + channel.name, self.list)
+            item = QListWidgetItem(channel.name, self.list)
+            item.setData(FAVORITE_ROLE, row.favorite)
+            item.setData(PROGRAMME_ROLE, self.programmes.get(row.id) or channel.category)
             item.setData(Qt.ItemDataRole.UserRole, row.id)
             item.setToolTip(channel.category)
             item.setData(Qt.ItemDataRole.UserRole + 1, channel.logo)
@@ -381,6 +534,9 @@ class Desktop(Window):
             if row.id == selected:
                 self.list.setCurrentItem(item)
         self.count.setText(self.t("{count} channels").format(count=self.list.count()))
+        self.channel_empty.setText(self.t("No channels match these filters." if self.entries else "Import a playlist to add channels."))
+        self.channel_empty.setVisible(self.list.count() == 0)
+        self.list.setVisible(self.list.count() > 0)
         QTimer.singleShot(0, self.request_logos)
 
     def request_logos(self):
@@ -409,7 +565,7 @@ class Desktop(Window):
 
     def start(self, name, url, identifier=None, *, live=False, retry=False):
         if not self.video.renderer:
-            self.status.setText("Video renderer unavailable")
+            self.status.setText(self.t("Video renderer unavailable"))
             return
         self.rerun.stop()
         if not retry:
@@ -417,6 +573,9 @@ class Desktop(Window):
         self.current, self.recorded = identifier, False
         self.target = name, url, identifier, live
         self.title.setText(name)
+        self.title.setToolTip(name)
+        self.video_stack.setCurrentWidget(self.video)
+        self.update_badges()
         self.update_programme()
         self.items = [(name, url)]
         self.play(0)
@@ -439,6 +598,8 @@ class Desktop(Window):
         self.state = None
         self.engine.command("stop")
         self.status.setText(self.t("Stopped"))
+        self.video_stack.setCurrentWidget(self.empty_video)
+        self.update_badges()
 
     def volume(self, value):
         self.engine.command("set", "volume", str(value))
@@ -451,13 +612,12 @@ class Desktop(Window):
             self.navigation.setVisible(self.old_panels[0])
             self.browser.setVisible(self.old_panels[1])
             self.controls.show()
-            self.title.show()
+            self.player_header.show()
             self.status.show()
-            self.programme.show()
             self.update_programme()
         else:
             self.old_panels = self.navigation.isVisible(), self.browser.isVisible()
-            for widget in (self.navigation, self.browser, self.controls, self.title, self.status, self.programme, self.programme_progress):
+            for widget in (self.navigation, self.browser, self.controls, self.player_header, self.status, self.programme_card):
                 widget.hide()
             self.showFullScreen()
         self.video.setFocus()
@@ -526,6 +686,18 @@ class Desktop(Window):
         if self.isFullScreen():
             self.fullscreen()
 
+    def display_state(self, buffering):
+        if self.state.get("engine_error"):
+            label = "Playback could not start. Open Diagnostics for details."
+        elif buffering:
+            label = "Buffering…"
+        else:
+            label = "Playing" if self.playback_started else "Connecting…"
+        text = self.t(label)
+        if self.status.text() != text:
+            self.status.setText(text)
+        self.update_badges()
+
     def inspect(self):
         super().inspect()
         if self.state is None:
@@ -543,6 +715,26 @@ class Desktop(Window):
             and self.retries < 3 and not self.rerun.isActive()
         ):
             self.rerun.start(1000 * 2 ** self.retries)
+
+    def update_badges(self):
+        state = self.state or {}
+        video = state.get("video_codec") or ""
+        height = int(state.get("height") or 0)
+        live = bool(
+            state.get("video_codec") and self.target[3] and is_web_url(self.target[1])
+            and self.engine.property("duration") is None
+        )
+        quality = "UHD" if height >= 2160 else "FHD" if height >= 1080 else "HD" if height >= 720 else ""
+        codec = "HEVC" if "HEVC" in video else "AVC" if "H.264" in video else ""
+        for badge, value in zip(self.badges, (self.t("LIVE") if live else "", quality, codec)):
+            if badge.text() != value:
+                badge.setText(value)
+                badge.setVisible(bool(value))
+        failed = "stateError" if state.get("engine_error") else "status"
+        if self.status.objectName() != failed:
+            self.status.setObjectName(failed)
+            self.status.style().unpolish(self.status)
+            self.status.style().polish(self.status)
 
     def reconnect(self):
         if self.state:
@@ -569,7 +761,7 @@ class Desktop(Window):
                 item.setData(Qt.ItemDataRole.UserRole, source)
 
         def submit(name, kind, location, identifier=None):
-            status.setText("Updating source…")
+            status.setText(self.t("Updating source…"))
             dialog.setEnabled(False)
             task = SourceTask(self.library, name, kind, location, identifier)
             key = id(task)
@@ -578,9 +770,10 @@ class Desktop(Window):
             def finished(_, error):
                 self.tasks.pop(key, None)
                 dialog.setEnabled(True)
-                status.setText(error or "Source updated")
+                status.setText(self.error_text(error, "Source updated"))
                 refresh_list()
                 self.reload()
+                self.refresh_programme_labels()
 
             task.result.complete.connect(finished, Qt.ConnectionType.QueuedConnection)
             self.pool.start(task)
@@ -595,15 +788,15 @@ class Desktop(Window):
                 return
             identifier, name, kind, location = old or (None, "", kind, "")
             if kind == "local":
-                location, _ = QFileDialog.getOpenFileName(dialog, "Import IPTV playlist", location, "Playlists (*.json *.m3u *.m3u8)")
+                location, _ = QFileDialog.getOpenFileName(dialog, self.t("Import IPTV playlist"), location, self.t("Playlists (*.json *.m3u *.m3u8)"))
                 if not location:
                     return
                 name = name or Path(location).stem
             else:
-                location, ok = QInputDialog.getText(dialog, "Source address", "HTTP or HTTPS URL", text=location)
+                location, ok = QInputDialog.getText(dialog, self.t("Source address"), self.t("HTTP or HTTPS URL"), text=location)
                 if not ok or not location.strip():
                     return
-            name, ok = QInputDialog.getText(dialog, "Source name", "Name", text=name)
+            name, ok = QInputDialog.getText(dialog, self.t("Source name"), self.t("Name"), text=name)
             if ok and name.strip():
                 submit(name.strip(), kind, location.strip(), identifier)
 
@@ -613,7 +806,7 @@ class Desktop(Window):
 
         def remove():
             if (row := current()) and QMessageBox.question(
-                dialog, "Remove source", "Remove this source and its channels?"
+                dialog, self.t("Remove source"), self.t("Remove this source and its channels?")
             ) == QMessageBox.StandardButton.Yes:
                 self.library.remove(row[0])
                 refresh_list()
@@ -657,9 +850,10 @@ class Desktop(Window):
 
     def diagnostics(self):
         dialog = QMessageBox(self)
-        dialog.setWindowTitle("Playback diagnostics")
+        dialog.setWindowTitle(self.t("Playback diagnostics"))
         dialog.setTextFormat(Qt.TextFormat.PlainText)
-        lines = [f"Engine: {self.engine.property('mpv-version') or 'libmpv'}", f"Reconnect attempts: {self.retries}"]
+        lines = [f"{self.t('Engine')}: {self.engine.property('mpv-version') or 'libmpv'}",
+                 f"{self.t('Reconnect attempts')}: {self.retries}"]
         if self.state:
             lines.extend(f"{key}: {value}" for key, value in self.state.items() if value is not None)
             for key in ("video-bitrate", "audio-bitrate", "cache-buffering-state", "decoder-frame-drop-count"):
@@ -670,6 +864,9 @@ class Desktop(Window):
 
     def closeEvent(self, event):
         self.rerun.stop()
+        self.settings.setValue("rail_compact", self.rail_compact)
         if not self.isFullScreen():
             self.settings.setValue("geometry", self.saveGeometry())
+            if self.browser.isVisible():
+                self.settings.setValue("channel_width", self.browser.width())
         super().closeEvent(event)

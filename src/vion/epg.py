@@ -122,6 +122,7 @@ class Guide:
                     title TEXT NOT NULL, description TEXT NOT NULL,
                     PRIMARY KEY(source, station, start, title)
                 );
+                CREATE INDEX IF NOT EXISTS epg_programme_window ON epg_programme(stop, start);
                 CREATE TABLE IF NOT EXISTS epg_mapping (
                     channel INTEGER PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
                     source INTEGER NOT NULL REFERENCES epg_source(id) ON DELETE CASCADE,
@@ -132,6 +133,17 @@ class Guide:
     def sources(self):
         with closing(self.connect()) as db:
             return db.execute("SELECT id, name, location, remote, priority, updated FROM epg_source ORDER BY priority, id").fetchall()
+
+    def source_stats(self):
+        with closing(self.connect()) as db:
+            return {
+                source: (stations, programmes) for source, stations, programmes in db.execute("""
+                    SELECT id,
+                        (SELECT COUNT(DISTINCT station) FROM epg_label WHERE source=id),
+                        (SELECT COUNT(*) FROM epg_programme WHERE source=id)
+                    FROM epg_source
+                """)
+            }
 
     def save(self, name, location, remote, priority, identifier=None):
         raw, _ = read_limited(location, MAX_DOWNLOAD, remote=remote)
@@ -181,18 +193,10 @@ class Guide:
 
     def resolve(self, entry):
         with closing(self.connect()) as db:
-            manual = db.execute("SELECT source, station FROM epg_mapping WHERE channel=?", (entry.id,)).fetchone()
-        if manual:
-            source, station = manual
-            return (source, station, "Manual mapping") if station in self.stations(source) else (None, None, "Manual station missing")
-        candidates = [(source, *match(entry.channel, self.stations(source)))
-                      for source, *_ in self.sources()]
-        for preferred in ("EPG ID", "TVG ID", "Exact channel name", "Channel alias"):
-            for source, station, reason in candidates:
-                if reason == preferred:
-                    return source, station, reason
-        reason = next((reason for _, _, reason in candidates if reason.startswith("Ambiguous")), "No matching channel")
-        return None, None, reason
+            mapping = db.execute("SELECT source, station FROM epg_mapping WHERE channel=?", (entry.id,)).fetchone()
+        manual = {entry.id: mapping} if mapping else {}
+        sources = [source for source, *_ in self.sources()]
+        return resolve_channel(entry, manual, {source: self.stations(source) for source in sources})
 
     def schedule(self, source, station, start, stop):
         with closing(self.connect()) as db:
@@ -200,3 +204,48 @@ class Guide:
                 SELECT station, start, stop, title, description FROM epg_programme
                 WHERE source=? AND station=? AND stop>? AND start<? ORDER BY start
             """, (source, station, start, stop))]
+
+    def timeline(self, entries, start, stop):
+        """Load programme rows and mapping diagnostics from one database snapshot."""
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")
+            sources = db.execute(
+                "SELECT id, name FROM epg_source ORDER BY priority, id"
+            ).fetchall()
+            manual = {
+                channel: (source, station) for channel, source, station in
+                db.execute("SELECT channel, source, station FROM epg_mapping")
+            }
+            labels_by_source = {identifier: {} for identifier, _ in sources}
+            names = dict(sources)
+            for source, station, label in db.execute("SELECT source, station, label FROM epg_label"):
+                labels_by_source[source].setdefault(station, []).append(label)
+            schedule = {}
+            for programme in db.execute("""
+                SELECT source, station, start, stop, title, description FROM epg_programme
+                WHERE stop>? AND start<? ORDER BY start
+            """, (start, stop)):
+                source, *record = programme
+                row = Programme(*record)
+                schedule.setdefault((source, row.station), []).append(row)
+        rows = []
+        for entry in entries:
+            source, station, reason = resolve_channel(entry, manual, labels_by_source)
+            rows.append((entry, schedule.get((source, station), ()), reason, names.get(source, ""), station))
+        return rows
+
+
+def resolve_channel(entry, manual, labels_by_source):
+    if entry.id in manual:
+        source, station = manual[entry.id]
+        if station in labels_by_source.get(source, {}):
+            return source, station, "Manual mapping"
+        return None, None, "Manual station missing"
+
+    candidates = [(source, *match(entry.channel, labels)) for source, labels in labels_by_source.items()]
+    for preferred in ("EPG ID", "TVG ID", "Exact channel name", "Channel alias"):
+        for source, station, reason in candidates:
+            if reason == preferred:
+                return source, station, reason
+    reason = next((reason for _, _, reason in candidates if reason.startswith("Ambiguous")), "No matching channel")
+    return None, None, reason
