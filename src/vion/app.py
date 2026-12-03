@@ -1,0 +1,182 @@
+"""Native VION playback prototype and repeatable visual probe."""
+import argparse
+import json
+from pathlib import Path
+import resource
+import sys
+import time
+from urllib.parse import urlsplit
+
+from PySide6.QtCore import QTimer
+from PySide6.QtGui import QSurfaceFormat
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMainWindow, QPushButton, QVBoxLayout, QWidget
+
+from .mpv import Engine
+from .player import Video
+
+
+def channels(path):
+    with path.open("rb") as source:
+        raw = source.read(2_000_001)
+    if len(raw) > 2_000_000:
+        raise ValueError("Playlist exceeds 2 MB")
+    rows = json.loads(raw)["channels"]
+    result = []
+    for row in rows:
+        name, url = row["name"], row["stream_url"]
+        parsed = urlsplit(url)
+        if parsed.scheme in {"http", "https"} and parsed.hostname:
+            result.append((name, url))
+    return result
+
+
+class Window(QMainWindow):
+    def __init__(self, engine, items, args):
+        super().__init__()
+        self.setWindowTitle("VION")
+        self.resize(860, 510)
+        self.engine = engine
+        self.items = items
+        self.args = args
+        self.index = -1
+        self.state = None
+        self.video = Video(engine)
+        self.video.ready.connect(lambda: QTimer.singleShot(0, lambda: self.play(0)))
+        self.video.failed.connect(self.fail)
+        self.status = QLabel("Initializing libmpv")
+        root = QWidget()
+        layout = QVBoxLayout(root)
+        layout.addWidget(self.video, 1)
+        layout.addWidget(self.status)
+        controls = QHBoxLayout()
+        buttons = [
+            ("Previous", lambda: self.play((self.index - 1) % len(items))),
+            ("Next", lambda: self.play((self.index + 1) % len(items))),
+            ("Pause / Resume", lambda: engine.command("cycle", "pause")),
+            ("Stop", lambda: engine.command("stop")),
+            ("Fullscreen", self.fullscreen),
+        ]
+        for label, action in buttons:
+            button = QPushButton(label)
+            button.clicked.connect(action)
+            controls.addWidget(button)
+        layout.addLayout(controls)
+        self.setCentralWidget(root)
+        self.timer = QTimer(self, interval=250)
+        self.timer.timeout.connect(self.inspect)
+        self.timer.start()
+
+    def fullscreen(self):
+        if self.isFullScreen():
+            self.showNormal()
+        else:
+            self.showFullScreen()
+
+    def play(self, index):
+        self.index = index
+        name, uri = self.items[index]
+        self.started = time.monotonic()
+        self.cpu_started = time.process_time()
+        self.state = {
+            "channel": name, "media_opened": False, "video_output": False, "buffering": False,
+        }
+        self.playback_started = False
+        self.status.setText(f"{name} · Connecting")
+        self.engine.command("loadfile", uri, "replace")
+
+    def fail(self, message):
+        self.status.setText(message)
+        if self.args.probe:
+            print(json.dumps({"renderer_error": message}), flush=True)
+            self.close()
+            QApplication.exit(2)
+
+    def inspect(self):
+        events = dict(self.engine.events())
+        if self.state is None:
+            return
+        elapsed = time.monotonic() - self.started
+        prop = self.engine.property
+        buffering = prop("paused-for-cache") == "yes"
+        self.state["buffering"] |= buffering
+        self.state["media_opened"] |= "file_loaded" in events
+        self.playback_started |= "playback_restart" in events
+        if "error" in events:
+            self.state["engine_error"] = events["error"]
+        if self.playback_started and prop("video-out-params/w") and self.video.isValid():
+            self.state.update({
+                label: prop(key) for label, key in {
+                    "video_codec": "video-codec", "audio_codec": "audio-codec-name",
+                    "width": "width", "height": "height", "fps": "container-fps",
+                    "hwdec": "hwdec-current", "audio_device": "current-ao",
+                    "av_sync_seconds": "avsync", "container": "file-format",
+                }.items()
+            })
+            if self.args.probe and not self.state["video_output"]:
+                frame = self.video.grabFramebuffer()
+                if not frame.isNull():
+                    colors = {frame.pixel(x, y)
+                              for x in range(frame.width() // 4, frame.width() * 3 // 4, max(1, frame.width() // 12))
+                              for y in range(frame.height() // 4, frame.height() * 3 // 4, max(1, frame.height() // 12))}
+                    if len(colors) > 1 or (colors and next(iter(colors)) & 0xFFFFFF):
+                        self.state.update(video_output=True, startup_seconds=round(elapsed, 3))
+        name = self.state["channel"]
+        detail = self.state.get("engine_error") or ("Buffering" if buffering else self.state.get("hwdec"))
+        if detail:
+            self.status.setText(f"{name} · {detail}")
+        if self.args.probe and ("error" in events or elapsed >= self.args.timeout or (
+            self.state["video_output"] and elapsed >= self.state["startup_seconds"] + 0.75
+        )):
+            self.state["result"] = (
+                "video_output" if self.state["video_output"] else
+                "engine_error" if "error" in events else "deadline"
+            )
+            self.state.update(
+                cpu_percent=round(100 * (time.process_time() - self.cpu_started) / elapsed, 1),
+                process_peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                audible_output="manual verification required",
+            )
+            print(json.dumps(self.state, ensure_ascii=False), flush=True)
+            if self.index + 1 < len(self.items):
+                self.play(self.index + 1)
+            else:
+                self.close()
+
+    def closeEvent(self, event):
+        self.timer.stop()
+        self.video.release()
+        self.engine.close()
+        super().closeEvent(event)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("files", nargs="*", type=Path)
+    parser.add_argument("--playlist", type=Path)
+    parser.add_argument("--decoder", choices=("videotoolbox-copy", "videotoolbox", "no"), default="videotoolbox-copy")
+    parser.add_argument("--probe", action="store_true")
+    parser.add_argument("--timeout", type=float, default=15)
+    parser.add_argument("--limit", type=int, help="limit the number of channels in this run")
+    args = parser.parse_args()
+    items = [(path.name, str(path.resolve(strict=True))) for path in args.files]
+    if args.playlist:
+        items += channels(args.playlist)
+        items.sort(key=lambda item: item[0].casefold() not in {"ntv hd", "tbs news"})
+    if args.limit is not None:
+        if args.limit < 1:
+            parser.error("--limit must be positive")
+        items = items[:args.limit]
+    if not items:
+        parser.error("provide a local media file or --playlist")
+    surface = QSurfaceFormat()
+    surface.setVersion(3, 2)
+    surface.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+    QSurfaceFormat.setDefaultFormat(surface)
+    app = QApplication([sys.argv[0]])
+    window = Window(Engine(args.decoder), items, args)
+    window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
