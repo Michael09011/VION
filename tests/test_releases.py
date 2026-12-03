@@ -37,14 +37,14 @@ class GitHubTests(unittest.TestCase):
         return fetch_release(previews, transport=httpx.MockTransport(handler), now=100)
 
     def test_official_stable_asset_and_cached_result(self):
-        tag = "v0.2.3"
+        tag = "v0.2.4"
 
         def handler(request):
             self.assertEqual(request.url.path, "/repos/Michael09011/VION/releases/latest")
             self.assertNotIn("Authorization", request.headers)
             return httpx.Response(200, json=payload(tag, assets=[
                 asset(tag, address="https://github.com.example.test/payload"),
-                asset(tag, address="https://github.com/unrelated/VION/releases/download/v0.2.3/VION-0.2.3-arm64.dmg"),
+                asset(tag, address="https://github.com/unrelated/VION/releases/download/v0.2.4/VION-0.2.4-arm64.dmg"),
                 asset(tag),
             ]))
 
@@ -55,7 +55,7 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual(cached_release(result.record()), result.release)
 
     def test_same_older_and_untrusted_download(self):
-        for tag, comparison in (("v0.2.2", 0), ("v0.2.1", -1)):
+        for tag, comparison in ((f"v{VERSION}", 0), ("v0.2.1", -1)):
             result = self.fetch(lambda _: httpx.Response(200, json=payload(tag, assets=[
                 asset(tag, address=f"{RELEASES_URL}/download/{tag}/wrong.dmg"),
             ])))

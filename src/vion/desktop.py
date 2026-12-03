@@ -1,7 +1,7 @@
 """VION desktop workspace built around the verified native player."""
 from pathlib import Path
 from datetime import datetime
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import unicodedata
 import time
 
@@ -10,7 +10,7 @@ from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
-    QProgressBar, QSizePolicy, QSlider, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
+    QProgressBar, QSizePolicy, QSlider, QSplitter, QStackedWidget, QStatusBar, QVBoxLayout, QWidget,
 )
 
 from .about import AboutMenu
@@ -71,8 +71,23 @@ def panel(name):
     return frame, QVBoxLayout(frame)
 
 
+@dataclass
+class FullscreenState:
+    previous_window_state: Qt.WindowState
+    panels: tuple
+    splitter_sizes: list[int]
+    workspace_page: int
+    controls_index: int
+    margins: object
+    spacing: int
+    status_bar: QStatusBar | None
+    video_options: dict[str, str]
+
+
 class Desktop(Window):
     def __init__(self, items, args, library=None):
+        self.fullscreen_state = None
+        self.fullscreen_pointer = None
         self.settings = QSettings()
         self.language = self.settings.value("language", "en")
         decoder = args.decoder or self.settings.value("decoder", "videotoolbox-copy")
@@ -171,10 +186,9 @@ class Desktop(Window):
             shortcut = QShortcut(QKeySequence(sequence), self.video if context == Qt.ShortcutContext.WidgetShortcut else self)
             shortcut.setContext(context)
             shortcut.activated.connect(action)
-        self.fullscreen_timer = QTimer(self, interval=2400, singleShot=True)
+        self.fullscreen_timer = QTimer(self, interval=3000, singleShot=True, timerType=Qt.TimerType.PreciseTimer)
         self.fullscreen_timer.timeout.connect(self.hide_controls)
         self.video.setMouseTracking(True)
-        self.video.installEventFilter(self)
         self.video.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
 
     def label(self, text="", name=""):
@@ -243,7 +257,7 @@ class Desktop(Window):
 
     def build_player(self):
         center = QWidget()
-        body = QVBoxLayout(center)
+        body = self.player_body = QVBoxLayout(center)
         body.setContentsMargins(14, 12, 14, 12)
         body.setSpacing(8)
         self.player_header = QWidget()
@@ -384,6 +398,8 @@ class Desktop(Window):
         return self.browser
 
     def toggle_rail(self):
+        if self.fullscreen_state is not None:
+            return
         if self.width() >= 940:
             self.rail_compact = not self.rail_compact
             self.navigation.show()
@@ -744,7 +760,8 @@ class Desktop(Window):
         self.state = None
         self.engine.command("stop")
         self.status.setText(self.t("Stopped"))
-        self.video_stack.setCurrentWidget(self.empty_video)
+        if self.fullscreen_state is None:
+            self.video_stack.setCurrentWidget(self.empty_video)
         self.update_badges()
         self.filter()
 
@@ -754,37 +771,135 @@ class Desktop(Window):
 
     def fullscreen(self):
         if self.isFullScreen():
-            self.fullscreen_timer.stop()
-            self.showNormal()
-            self.navigation.setVisible(self.old_panels[0])
-            self.browser.setVisible(self.old_panels[1])
-            self.controls.show()
-            self.player_header.show()
-            self.status.show()
-            self.update_programme()
+            self.leave_fullscreen()
         else:
-            self.old_panels = self.navigation.isVisible(), self.browser.isVisible()
-            for widget in (self.navigation, self.browser, self.controls, self.player_header, self.status, self.programme_card):
-                widget.hide()
             self.showFullScreen()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() != QEvent.Type.WindowStateChange or not hasattr(self, "fullscreen_timer"):
+            return
+        if self.isFullScreen() and self.fullscreen_state is None:
+            self.enter_fullscreen_layout(event.oldState())
+        elif not self.isFullScreen() and self.fullscreen_state is not None:
+            self.restore_window_layout()
+
+    def enter_fullscreen_layout(self, previous_window_state):
+        body = self.player_body
+        bar = self.findChild(QStatusBar)
+        chrome = (self.navigation, self.browser, self.player_header, self.status, self.programme_card)
+        video_options = {}
+        for option, fullscreen_value in (
+            ("video-aspect-override", "no"), ("background", "color"), ("background-color", "#000000"),
+        ):
+            previous = self.engine.property(f"options/{option}")
+            if previous is not None and previous != fullscreen_value:
+                video_options[option] = previous
+                self.engine.command("set", f"options/{option}", fullscreen_value)
+        self.fullscreen_state = FullscreenState(
+            previous_window_state, tuple((widget, not widget.isHidden()) for widget in chrome),
+            self.split.sizes(), self.workspace_pages.currentIndex(), body.indexOf(self.controls),
+            body.contentsMargins(), body.spacing(), bar if bar and bar.isVisible() else None,
+            video_options,
+        )
+
+        self.workspace_pages.setCurrentIndex(0)
+        self.video_stack.setCurrentWidget(self.video)
+        for widget in chrome:
+            widget.hide()
+        if self.fullscreen_state.status_bar:
+            self.fullscreen_state.status_bar.hide()
+        body.removeWidget(self.controls)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        self.video_stack.setStyleSheet(
+            "QStackedWidget { background: #000000; border: 0; border-radius: 0; padding: 0; }"
+        )
+        self.controls.setObjectName("fullscreenControls")
+        self.controls.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.controls.setStyleSheet(
+            "QWidget#fullscreenControls { background: rgba(0, 0, 0, 180); border: 0; "
+            "border-radius: 0; padding: 0; }"
+        )
+        self.controls.layout().setSpacing(0)
+        self.aspect_menu.setEnabled(False)
+        self.always_on_top_action.setEnabled(False)
+        self.mini_player_action.setEnabled(False)
+        self.fullscreen_pointer = None
+        QApplication.instance().installEventFilter(self)
         self.video.setFocus()
+        self.reveal_fullscreen_controls()
+
+    def restore_window_layout(self):
+        state = self.fullscreen_state
+        self.fullscreen_state = None
+        self.fullscreen_timer.stop()
+        QApplication.instance().removeEventFilter(self)
+        self.video.unsetCursor()
+        self.video_stack.setStyleSheet("")
+        self.controls.hide()
+        self.controls.setStyleSheet("")
+        self.controls.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        self.controls.setObjectName("")
+        self.controls.layout().setSpacing(6)
+        self.player_body.setContentsMargins(state.margins)
+        self.player_body.setSpacing(state.spacing)
+        self.player_body.insertWidget(state.controls_index, self.controls)
+        self.controls.show()
+        for widget, shown in state.panels:
+            widget.setVisible(shown)
+        self.split.setSizes(state.splitter_sizes)
+        if state.status_bar and self.about_menu.notice_timer.isActive():
+            state.status_bar.show()
+        self.workspace_pages.setCurrentIndex(state.workspace_page)
+        if self.state is None:
+            self.video_stack.setCurrentWidget(self.empty_video)
+        for option, value in state.video_options.items():
+            self.engine.command("set", f"options/{option}", value)
+        self.aspect_menu.setEnabled(True)
+        self.always_on_top_action.setEnabled(True)
+        self.mini_player_action.setEnabled(True)
+        self.update_programme()
+        if self.video.isVisible():
+            self.video.setFocus()
+
+    def position_fullscreen_controls(self):
+        bounds = self.video_stack.geometry()
+        height = min(self.controls.sizeHint().height(), bounds.height())
+        self.controls.setGeometry(bounds.x(), bounds.bottom() - height + 1, bounds.width(), height)
+        self.controls.raise_()
+
+    def reveal_fullscreen_controls(self):
+        self.video.unsetCursor()
+        self.position_fullscreen_controls()
+        self.controls.show()
+        self.fullscreen_timer.start()
 
     def eventFilter(self, watched, event):
-        if watched is self.video and self.isFullScreen() and event.type() == QEvent.Type.MouseMove:
-            self.controls.show()
-            self.fullscreen_timer.start()
+        if self.fullscreen_state is not None:
+            if watched is self.video_stack and event.type() == QEvent.Type.Resize:
+                self.position_fullscreen_controls()
+            elif event.type() in (QEvent.Type.MouseMove, QEvent.Type.HoverMove, QEvent.Type.MouseButtonPress):
+                if isinstance(watched, QWidget) and (
+                    self.video_stack.parentWidget().isAncestorOf(watched)
+                    or watched is self.playback_popup or self.playback_popup.isAncestorOf(watched)
+                ):
+                    point = event.globalPosition().toPoint()
+                    if point != self.fullscreen_pointer or event.type() == QEvent.Type.MouseButtonPress:
+                        self.fullscreen_pointer = point
+                        self.reveal_fullscreen_controls()
         return super().eventFilter(watched, event)
 
     def playback_menu(self, parent):
-        menu = QMenu(parent)
-        aspect = menu.addMenu(self.t("Aspect ratio"))
+        menu = self.playback_popup = QMenu(parent)
+        aspect = self.aspect_menu = menu.addMenu(self.t("Aspect ratio"))
         for label, value in (("Original", "no"), ("16:9", "16:9"), ("4:3", "4:3")):
             aspect.addAction(self.t(label), lambda mode=value: self.engine.command("set", "video-aspect-override", mode))
         for label, kind, key in (("Audio track", "audio", "aid"), ("Subtitle track", "sub", "sid")):
             tracks = menu.addMenu(self.t(label))
             tracks.aboutToShow.connect(lambda sub=tracks, media=kind, option=key: self.fill_tracks(sub, media, option))
-        menu.addAction(self.t("Toggle always on top"), self.toggle_top)
-        menu.addAction(self.t("Mini player"), self.mini_player)
+        self.always_on_top_action = menu.addAction(self.t("Toggle always on top"), self.toggle_top)
+        self.mini_player_action = menu.addAction(self.t("Mini player"), self.mini_player)
         return menu
 
     def fill_tracks(self, menu, kind, option):
@@ -824,14 +939,17 @@ class Desktop(Window):
         self.restoreGeometry(geometry)
 
     def hide_controls(self):
-        if self.controls.underMouse():
-            self.fullscreen_timer.start()
-        else:
-            self.controls.hide()
+        if self.playback_popup.isVisible():
+            self.playback_popup.close()
+        self.controls.hide()
+        self.video.setCursor(Qt.CursorShape.BlankCursor)
 
     def leave_fullscreen(self):
         if self.isFullScreen():
-            self.fullscreen()
+            if self.fullscreen_state and self.fullscreen_state.previous_window_state & Qt.WindowState.WindowMaximized:
+                self.showMaximized()
+            else:
+                self.showNormal()
 
     def display_state(self, buffering):
         if self.state.get("engine_error"):
@@ -989,6 +1107,8 @@ class Desktop(Window):
         dialog.exec()
 
     def closeEvent(self, event):
+        self.fullscreen_timer.stop()
+        QApplication.instance().removeEventFilter(self)
         self.rerun.stop()
         self.settings.setValue("rail_compact", self.rail_compact)
         if not self.isFullScreen():

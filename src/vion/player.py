@@ -38,9 +38,9 @@ class Video(QOpenGLWidget):
 
     def paintGL(self):
         if self.renderer:
-            scale = self.devicePixelRatioF()
-            fbo = FBO(self.defaultFramebufferObject(), round(self.width() * scale),
-                      round(self.height() * scale), 0)
+            # QSize uses the same fractional-scale rounding as Qt's framebuffer.
+            physical_size = self.size() * self.devicePixelRatioF()
+            fbo = FBO(self.defaultFramebufferObject(), physical_size.width(), physical_size.height(), 0)
             flip = C.c_int(1)
             params = (Parameter * 3)(Parameter(3, address(fbo)), Parameter(4, address(flip)))
             result = self.engine.lib.mpv_render_context_render(self.renderer, params)

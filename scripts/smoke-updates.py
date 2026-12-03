@@ -54,7 +54,7 @@ def check(previews):
             raise httpx.ConnectError("Offline test", request=request)
         if stage == "limited":
             return httpx.Response(429, headers={"Retry-After": "120"})
-        tag = {"equal": f"v{VERSION}", "update": "v0.2.3", "preview": "v0.3.0-beta.2"}[stage]
+        tag = {"equal": f"v{VERSION}", "update": "v0.2.4", "preview": "v0.3.0-beta.2"}[stage]
         name = f"VION-{tag[1:]}-arm64.dmg"
         release = {
             "tag_name": tag, "draft": False, "prerelease": stage == "preview",
@@ -97,10 +97,10 @@ def verify():
         elif stage == "equal":
             assert "matches the latest" in menu.screen.status.text()
         elif stage == "update":
-            assert "0.2.3" in menu.screen.latest.text()
+            assert "0.2.4" in menu.screen.latest.text()
             assert menu.screen.download.text() == "Download ARM64 DMG"
             assert menu.screen.notes.toPlainText().startswith("# Changes")
-            assert "v0.2.3" in notices
+            assert "v0.2.4" in notices
             assert menu.screen.grab().save(str(args.screenshot))
         elif stage == "offline":
             assert "could not be verified" in menu.screen.status.text()

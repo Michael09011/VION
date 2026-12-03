@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3
+
+- 전체화면에서 영상 영역을 화면 끝까지 확장하고 남는 영역을 검은색으로 표시합니다.
+- 재생 컨트롤을 영상 위에 표시하고, 마우스를 움직이지 않으면 컨트롤과 커서를 3초 후 숨깁니다.
+- ESC로 전체화면을 닫으면 기존 창 크기, 패널과 여백을 복원합니다.
+
 ## 0.2.2
 
 - Added VION About and update controls to Settings and the macOS menu bar.

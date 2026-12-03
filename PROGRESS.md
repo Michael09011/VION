@@ -90,3 +90,10 @@ Commit fe8999b verified ARM64 Qt framebuffer playback, H.264, HEVC, HLS, MPEG-TS
 - The standard DMG contained VION.app with com.vion.player and 0.2.2 build 202. SHA-256, mounted app signatures and 203 ARM64 binaries verified.
 - Stable and updated packages rendered the controlled HEVC file and HTTP fixtures. The initial live HLS probe failed; the subsequent new/old/new comparison gave 3/3 video with videotoolbox-copy in all three runs. See docs/update-validation-0.2.2.md.
 - Local release tag and release notes prepared. Public release/upload remains pending approval.
+
+## 0.2.3 fullscreen
+
+- The fullscreen player consumes the full client area. The same video widget, libmpv renderer and CoreAudio session stay active while the transport row is detached from the layout and drawn over the video as a Qt sibling.
+- The transport and cursor hide after three seconds of inactivity and reappear with mouse input. The normal splitter sizes, margins, aspect preference and control layout are restored on ESC.
+- A local HEVC fixture and two actual broadcasts (NTV HD and TBS HD) passed three fullscreen/ESC cycles each. The checks saw advancing audio/video clocks, no playback restart or reconnect, and an unchanged 3360×2100 Retina framebuffer when controls hid and reappeared. The TBS HD run also exercised the popup timeout.
+- All 23 unit tests passed. The rebuilt signed ARM64 app and DMG checksum passed audit, and the installation copy rendered the local HEVC fixture via videotoolbox-copy.
