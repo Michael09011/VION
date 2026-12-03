@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QSizePolicy, QSlider, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from .about import AboutMenu
 from .app import Window
 from .appearance import BRAND_PATH, FAVORITE_ROLE, PROGRAMME_ROLE, PLAYING_ROLE, ChannelDelegate, apply_palette
 from .epg import Guide
@@ -132,6 +133,7 @@ class Desktop(Window):
         self.refresh_clock.timeout.connect(self.refresh_due_guides)
         self.refresh_clock.start()
         QTimer.singleShot(1500, self.refresh_due_guides)
+        self.about_menu = AboutMenu(self)
 
     def build_workspace(self):
         shell = QWidget()
@@ -962,6 +964,7 @@ class Desktop(Window):
             combo.setCurrentIndex(max(0, combo.findData(current)))
             combo.currentIndexChanged.connect(lambda index, name=key, widget=combo: self.setting(name, widget.itemData(index)))
             form.addRow(self.t(label), combo)
+        form.addRow(self.button("About & Updates", lambda: self.about_menu.settings_entry(dialog)))
         dialog.exec()
 
     def setting(self, key, value):

@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMainWindow, QP
 from .audio import process_output_active
 from .mpv import Engine
 from .player import Video
-from .version import VERSION
+from .version import APP_NAME, VERSION
 
 
 def channels(path):
@@ -183,7 +183,7 @@ def main():
     QSurfaceFormat.setDefaultFormat(surface)
     app = QApplication([sys.argv[0]])
     app.setOrganizationName("VION")
-    app.setApplicationName("VION")
+    app.setApplicationName(APP_NAME)
     app.setApplicationVersion(VERSION)
     if args.probe:
         engine = Engine(args.decoder or "videotoolbox-copy")

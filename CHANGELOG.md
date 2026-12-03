@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2
+
+- Added VION About and update controls to Settings and the macOS menu bar.
+- Added asynchronous GitHub release checks, a 24-hour automatic schedule, cached results, opt-in previews, and official release and ARM64 DMG links.
+- Unified version and build metadata across Python, the interface and the macOS bundle. Distribution images use the version and architecture in their filenames.
+- Added a reproducible SHA-256 artifact and verified playlist, EPG, playback settings and window geometry across an app replacement.
+
 ## 0.2.1
 
 - Added playlist-scoped navigation and an inline editor with a dedicated playlist management page.

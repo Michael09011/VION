@@ -74,3 +74,12 @@ Commit fe8999b verified ARM64 Qt framebuffer playback, H.264, HEVC, HLS, MPEG-TS
 - A separately frozen QA launcher installed from a QA DMG exercised the same shipped UI modules with all three external playlist inputs. The release DMG copy independently passed the three-channel HEVC regression, the four restored Japan M3U channels, and the fMP4 HLS/TS header isolation test.
 - Verified that the release's libavformat supports HLS and lacks a DASH demuxer. MNB World returned HTTP 200 with a DASH MPD, so it remains unavailable in this build.
 - Remaining verification: VidLync live playback in both modes and physical speaker/headphone listening. The release bundle is ad-hoc signed and is not notarized.
+
+## 0.2.2 version management and update discovery
+
+- Preserved stable 0.2.1 at 6ba6005 with the v0.2.1-stable tag and started release/0.2.2.
+- Confirmed the existing Git origin and com.vion.player bundle identifier. Unified Python, UI, Info.plist and DMG version settings in vion/version.py.
+- Added asynchronous unauthenticated GitHub Releases checks with separate stable and preview channels, a 24-hour schedule, per-channel cache, rate-limit awareness and official asset URL validation.
+- Added About, check and release links in the application menu and Settings. Release notes display as plain text and a release notification can be opened without stopping playback.
+- Live GitHub checks confirmed latest returned HTTP 404 and the public release list returned 200 with no releases. Equal, newer, preview, offline and rate-limited states passed mocked API and native UI verification.
+- The upgrade smoke test replaced a frozen 0.2.1 app with a frozen 0.2.2 app at one temporary Applications path, preserving playlist database, defaults, EPG mappings, favorites, recent history and window geometry in the same isolated profile.
