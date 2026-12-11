@@ -1,5 +1,9 @@
 #!/bin/sh
 set -eu
+if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
+  echo "VION ARM64 packaging requires an Apple Silicon macOS host." >&2
+  exit 1
+fi
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo"
 python_bin=${VION_PYTHON:-.venv/bin/python}

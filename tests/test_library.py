@@ -36,6 +36,41 @@ class PlaylistTests(unittest.TestCase):
 
 
 class StorageTests(unittest.TestCase):
+    def test_cross_playlist_order_and_rotation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "library.sqlite3"
+            library = Library(path)
+            old = "https://example.test/old"
+            new = "https://example.test/new"
+            first = library.save("First", "remote", old, [Channel(old, "News", old, tvg_id="station")])
+            second = library.save("Second", "local", "news.json", [Channel("42", "News", old, tvg_id="station")])
+            entries = {entry.source_id: entry.id for entry in library.entries()}
+            one, two = entries[first], entries[second]
+            library.toggle_favorite(one)
+            library.toggle_favorite(two)
+            self.assertEqual(library.favorites(), [one, two])
+            library.move_favorite(two, -1)
+            library.save("First", "remote", old, [Channel(new, "New name", new, tvg_id="station")], first)
+            library = Library(path)
+            self.assertEqual(library.favorites(), [two, one])
+            self.assertEqual(next(entry.channel.url for entry in library.entries() if entry.id == one), new)
+            library.remove(second)
+            self.assertEqual(library.favorites(), [one])
+            library.toggle_favorite(one)
+            self.assertEqual(library.favorites(), [])
+
+    def test_ambiguous_tvg_id_does_not_transfer_favorite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            library = Library(Path(directory) / "library.sqlite3")
+            source = library.save("Feed", "local", "feed", [Channel("old", "News", "", tvg_id="shared")])
+            original, = library.entries()
+            library.toggle_favorite(original.id)
+            library.save("Feed", "local", "feed", [
+                Channel("new-a", "News", "", tvg_id="shared"),
+                Channel("new-b", "News", "", tvg_id="shared"),
+            ], source)
+            self.assertEqual(library.favorites(), [])
+
     def test_refresh_restores_channel_preferences_and_delete_cascades(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "library.sqlite3"

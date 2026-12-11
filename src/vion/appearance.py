@@ -1,7 +1,7 @@
 """Desktop palette, media-library row drawing and brand assets."""
 from pathlib import Path
 
-from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtCore import QEvent, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPalette
 from PySide6.QtWidgets import QStyle, QStyledItemDelegate
 
@@ -71,6 +71,22 @@ PLAYING_ROLE = PROGRAMME_ROLE + 2
 
 
 class ChannelDelegate(QStyledItemDelegate):
+    favorite_clicked = Signal(int)
+
+    @staticmethod
+    def favorite_rect(rect):
+        return QRect(rect.right() - 27, rect.top(), 27, rect.height())
+
+    def editorEvent(self, event, model, option, index):
+        if (event.type() in {QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
+                             QEvent.Type.MouseButtonDblClick}
+                and event.button() == Qt.MouseButton.LeftButton
+                and self.favorite_rect(option.rect).contains(event.position().toPoint())):
+            if event.type() == QEvent.Type.MouseButtonRelease:
+                self.favorite_clicked.emit(index.data(Qt.ItemDataRole.UserRole))
+            return True
+        return super().editorEvent(event, model, option, index)
+
     def __init__(self, parent):
         super().__init__(parent)
         self.colors = PALETTES["Dark"]
@@ -107,10 +123,10 @@ class ChannelDelegate(QStyledItemDelegate):
             painter.setPen(QColor(accent))
             painter.drawText(logo, Qt.AlignmentFlag.AlignCenter, name[:2].upper())
         favorite = index.data(FAVORITE_ROLE)
-        if favorite:
-            painter.setPen(QColor(accent))
-            painter.drawText(QRect(row.right() - 20, row.y(), 18, row.height()), Qt.AlignmentFlag.AlignCenter, "★")
-        label = QRect(row.x() + 44, row.y() + 2, max(0, row.width() - 48 - (20 if favorite else 0)), 20)
+        if favorite or hovered:
+            painter.setPen(QColor(accent if favorite else muted))
+            painter.drawText(self.favorite_rect(option.rect), Qt.AlignmentFlag.AlignCenter, "★" if favorite else "☆")
+        label = QRect(row.x() + 44, row.y() + 2, max(0, row.width() - 75), 20)
         font = QFont(option.font)
         font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)

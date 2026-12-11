@@ -1,5 +1,6 @@
 """Minimal libmpv client and OpenGL Render API binding."""
 import ctypes as C
+import os
 import re
 import sys
 from pathlib import Path
@@ -59,12 +60,15 @@ def address(value):
     return C.cast(C.pointer(value), Pointer)
 
 
+DECODERS = ("videotoolbox-copy", "videotoolbox", "no", "hardware-only")
+
+
 class Engine:
     def __init__(self, decoder):
         if getattr(sys, "frozen", False):
             library = Path(sys._MEIPASS) / "mpv" / "libmpv.2.dylib"
         else:
-            library = Path("/opt/homebrew/opt/mpv/lib/libmpv.dylib")
+            library = Path(os.environ.get("VION_LIBMPV", "/opt/homebrew/opt/mpv/lib/libmpv.dylib"))
         self.lib = C.CDLL(str(library))
         signatures = {
             "create": (Pointer,),
@@ -91,12 +95,16 @@ class Engine:
         if not self.handle:
             raise RuntimeError("libmpv initialization failed")
         try:
-            for key, value in {
+            options = {
                 "config": "no", "load-scripts": "no", "autoload-files": "no",
-                "ytdl": "no", "vo": "libmpv", "hwdec": decoder,
+                "ytdl": "no", "vo": "libmpv", "hwdec": "videotoolbox-copy" if decoder == "hardware-only" else decoder,
                 "tls-verify": "yes", "network-timeout": "10", "terminal": "no",
                 "load-stats-overlay": "no", "load-osd-console": "no",
-            }.items():
+            }
+            if decoder == "hardware-only":
+                options["hwdec-software-fallback"] = "no"
+            self.hardware_only = decoder == "hardware-only"
+            for key, value in options.items():
                 self.check(self.lib.mpv_set_option_string(self.handle, key.encode(), value.encode()))
             self.check(self.lib.mpv_initialize(self.handle))
         except BaseException:
@@ -141,6 +149,47 @@ class Engine:
                 self.lib.mpv_free(pointer)
         return None
 
+    def ffmpeg_capabilities(self):
+        """Read capabilities from the FFmpeg libraries loaded by libmpv."""
+        def function(name, result, *parameters):
+            symbol = getattr(self.lib, name)
+            symbol.restype = result
+            symbol.argtypes = parameters
+            return symbol
+
+        details = {}
+        for component in ("avformat", "avcodec"):
+            try:
+                version = function(f"{component}_version", C.c_uint)()
+            except AttributeError:
+                continue
+            details[f"lib{component}"] = f"{version >> 16}.{(version >> 8) & 255}.{version & 255}"
+
+        for label, name in (("Demultiplexers", "av_demuxer_iterate"), ("Decoders", "av_codec_iterate")):
+            try:
+                iterate = function(name, Pointer, C.POINTER(Pointer))
+                is_decoder = function("av_codec_is_decoder", C.c_int, Pointer) if label == "Decoders" else None
+            except AttributeError:
+                continue
+            iterator = Pointer()
+            names = []
+            while entry := iterate(C.byref(iterator)):
+                if is_decoder is None or is_decoder(entry):
+                    # The first field of both public FFmpeg structures is const char *name.
+                    names.append(C.cast(entry, C.POINTER(C.c_char_p)).contents.value.decode())
+            details[label] = ", ".join(sorted(names))
+
+        try:
+            enumerate_protocols = function("avio_enum_protocols", C.c_char_p, C.POINTER(Pointer), C.c_int)
+        except AttributeError:
+            return details
+        iterator = Pointer()
+        protocols = []
+        while protocol := enumerate_protocols(C.byref(iterator), 0):
+            protocols.append(protocol.decode())
+        details["Input protocols"] = ", ".join(sorted(protocols))
+        return details
+
     def observe_decoder_log(self):
         self.check(self.lib.mpv_request_log_messages(self.handle, b"v"))
 
@@ -152,7 +201,7 @@ class Engine:
             if event.id == 2:
                 log = C.cast(event.data, C.POINTER(LogMessage)).contents
                 text = (log.text or b"").lower()
-                code = re.search(rb"(?:http (?:error|[0-9.]+[ :]+)|status(?: code)?[ :]+|returned error: )([45][0-9][0-9])\b", text)
+                code = re.search(rb"(?:http (?:error[ :]+|[0-9.]+[ :]+)|status(?: code)?[ :]+|returned error: )([45][0-9][0-9])\b", text)
                 if code:
                     yield "http_status", int(code[1])
                 elif b"certificate" in text and (b"fail" in text or b"verify" in text):

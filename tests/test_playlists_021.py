@@ -50,6 +50,19 @@ https://example.test/live
         with self.assertRaises(ValueError):
             headers({"User-Agent": "ok\nX-New: nope"}, strict=True)
 
+    def test_kodi_and_url_header_options_are_allowlisted_and_channel_local(self):
+        first, second = decode_playlist(b"""#EXTM3U
+#EXTINF:-1,First
+#KODIPROP:inputstream.adaptive.stream_headers=User-Agent=Kodi&Authorization=private
+#KODIPROP:inputstream.adaptive.license_key=https://example.test/license
+https://example.test/live|User-Agent=Override+Agent&Referer=https%3A%2F%2Fexample.test%2F
+#EXTINF:-1,Second
+https://example.test/next
+""").channels
+        self.assertEqual(first.url, "https://example.test/live")
+        self.assertEqual(first.headers, {"User-Agent": "Override Agent", "Referer": "https://example.test/"})
+        self.assertEqual(second.headers, {})
+
     def test_invalid_expected_type_is_actionable(self):
         with self.assertRaisesRegex(ValueError, "Expected JSON"):
             decode_playlist(b"#EXTM3U\nhttps://example.test/live", expected="json")
@@ -86,6 +99,10 @@ class PlaylistMigrationTests(unittest.TestCase):
             old_guide.set_mapping(99, guide_source, "news")
 
             library = Library(path)
+            with sqlite3.connect(path.with_suffix(".db.pre-source-migration")) as backup:
+                columns = {row[1] for row in backup.execute("PRAGMA table_info(sources)")}
+                self.assertNotIn("position", columns)
+                self.assertEqual(backup.execute("SELECT favorite FROM channels WHERE id=99").fetchone(), (1,))
             entry, = library.entries()
             self.assertEqual((entry.id, entry.source_id, entry.favorite, entry.watched), (99, 42, True, 12))
             self.assertEqual(Guide(library).resolve(entry), (guide_source, "news", "Manual mapping"))
