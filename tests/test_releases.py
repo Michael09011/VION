@@ -37,14 +37,14 @@ class GitHubTests(unittest.TestCase):
         return fetch_release(previews, transport=httpx.MockTransport(handler), now=100)
 
     def test_official_stable_asset_and_cached_result(self):
-        tag = "v0.3.1"
+        tag = "v999.0.0"
 
         def handler(request):
             self.assertEqual(request.url.path, "/repos/Michael09011/VION/releases/latest")
             self.assertNotIn("Authorization", request.headers)
             return httpx.Response(200, json=payload(tag, assets=[
                 asset(tag, address="https://github.com.example.test/payload"),
-                asset(tag, address="https://github.com/unrelated/VION/releases/download/v0.3.1/VION-0.3.1-arm64.dmg"),
+                asset(tag, address=f"https://github.com/unrelated/VION/releases/download/{tag}/VION-{tag[1:]}-arm64.dmg"),
                 asset(tag),
             ]))
 

@@ -119,11 +119,11 @@ class Engine:
         argv = (C.c_char_p * (len(args) + 1))(*(arg.encode() for arg in args))
         self.check(self.lib.mpv_command_async(self.handle, 0, argv))
 
-    def load(self, url, headers):
-        if not headers:
+    def load(self, url, headers, playback=None):
+        if not headers and not playback:
             self.command("loadfile", url, "replace")
             return
-        options = {}
+        options = dict(playback or {})
         for header, option in (("User-Agent", "user-agent"), ("Referer", "referrer")):
             if header in headers:
                 options[option] = headers[header]

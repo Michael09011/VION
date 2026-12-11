@@ -1,12 +1,13 @@
 """VION desktop workspace built around the verified native player."""
 from pathlib import Path
+from sqlite3 import Error as DatabaseError
 from datetime import datetime
 from dataclasses import dataclass, replace
 import unicodedata
 import time
 
-from PySide6.QtCore import QEvent, QLibraryInfo, QObject, QRunnable, QSettings, QSize, QStandardPaths, QThreadPool, QTimer, QTranslator, Qt, Signal
-from PySide6.QtGui import QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import QUrl, QEvent, QLibraryInfo, QObject, QRunnable, QSettings, QSize, QStandardPaths, QThreadPool, QTimer, QTranslator, Qt, Signal
+from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
@@ -17,9 +18,11 @@ from .about import AboutMenu
 from .app import Window
 from .appearance import BRAND_PATH, FAVORITE_ROLE, PROGRAMME_ROLE, PLAYING_ROLE, ChannelDelegate, apply_palette
 from .epg import Guide
+from .backup import backup_folder, export_backup, read_backup, remove_playlist, restore
+from .userdata import Settings, legacy_preferences, open_profile, profile_path
 from .icons import icon
 from .i18n import translate
-from .library import Library, is_web_url, fetch_playlist
+from .library import is_web_url, fetch_playlist
 from .source_ui import PlaylistPage, format_label
 
 import httpx
@@ -88,23 +91,21 @@ class Desktop(Window):
     def __init__(self, items, args, library=None):
         self.fullscreen_state = None
         self.fullscreen_pointer = None
-        self.settings = QSettings()
+        self.library = library if library is not None else open_profile(profile_path(), legacy_preferences())
+        self.settings = QSettings() if library is not None else Settings(self.library)
         self.language = self.settings.value("language", "en")
         decoder = args.decoder or self.settings.value("decoder", "videotoolbox-copy")
         if decoder not in DECODERS:
             decoder = "videotoolbox-copy"
         self.decoder = decoder
         self.initial_items = items
-        self.library = library or Library(
-            Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
-            / "library.sqlite3"
-        )
         self.guide = Guide(self.library)
         self.current = None
         self.entries = []
         self.favorite_order = {}
         self.playlists = {}
         self.selected_source = None
+        self.restored_preferences = False
         self.pending_sources = set()
         self.playing_source = None
         self.mode = "Home"
@@ -582,7 +583,7 @@ class Desktop(Window):
         self.playlist_rail.clear()
         compact = getattr(self, "rail_icons", False)
         for source in self.playlists.values():
-            label = f"{source.name}   {format_label(source)}"
+            label = f"{'★ ' if source.favorite else ''}{source.name}   {format_label(source)}"
             item = QListWidgetItem("" if compact else label, self.playlist_rail)
             item.setData(Qt.ItemDataRole.UserRole, source.id)
             item.setToolTip(label)
@@ -601,10 +602,15 @@ class Desktop(Window):
         menu = QMenu(self)
         for label, action in (
             ("Rename", lambda: self.edit_playlist(source, True)), ("Refresh", lambda: self.refresh_source(source)),
+            ("Remove playlist favorite" if source.favorite else "Favorite playlist", lambda: self.favorite_playlist(source)),
             ("Edit", lambda: self.edit_playlist(source)), ("Remove", lambda: self.remove_source(source)),
         ):
             menu.addAction(self.t(label), action)
         menu.exec(self.playlist_rail.viewport().mapToGlobal(point))
+
+    def favorite_playlist(self, source):
+        self.library.toggle_playlist_favorite(source.id)
+        self.reload()
 
     def reload(self):
         self.entries = self.library.entries()
@@ -772,7 +778,10 @@ class Desktop(Window):
         self.video_stack.setCurrentWidget(self.video)
         self.update_badges()
         self.update_programme()
-        self.items = [(name, url, headers or {})]
+        playback = self.library.playback(identifier)
+        if "aspect" in playback:
+            playback["video-aspect-override"] = playback.pop("aspect")
+        self.items = [(name, url, headers or {}, playback)]
         self.play(0)
         self.filter()
         self.video.setFocus()
@@ -933,7 +942,7 @@ class Desktop(Window):
         menu = self.playback_popup = QMenu(parent)
         aspect = self.aspect_menu = menu.addMenu(self.t("Aspect ratio"))
         for label, value in (("Original", "no"), ("16:9", "16:9"), ("4:3", "4:3")):
-            aspect.addAction(self.t(label), lambda mode=value: self.engine.command("set", "video-aspect-override", mode))
+            aspect.addAction(self.t(label), lambda mode=value: self.set_channel_playback("aspect", mode))
         for label, kind, key in (("Video track", "video", "vid"), ("Audio track", "audio", "aid"), ("Subtitle track", "sub", "sid")):
             tracks = menu.addMenu(self.t(label))
             tracks.aboutToShow.connect(lambda sub=tracks, media=kind, option=key: self.fill_tracks(sub, media, option))
@@ -951,8 +960,8 @@ class Desktop(Window):
 
     def fill_tracks(self, menu, kind, option):
         menu.clear()
-        menu.addAction(self.t("Automatic"), lambda: self.engine.command("set", option, "auto"))
-        menu.addAction(self.t("Off"), lambda: self.engine.command("set", option, "no"))
+        menu.addAction(self.t("Automatic"), lambda: self.set_channel_playback(option, "auto"))
+        menu.addAction(self.t("Off"), lambda: self.set_channel_playback(option, "no"))
         count = int(self.engine.property("track-list/count") or 0)
         for index in range(count):
             prefix = f"track-list/{index}/"
@@ -961,7 +970,12 @@ class Desktop(Window):
             identifier = self.engine.property(prefix + "id")
             label = self.engine.property(prefix + "title") or self.engine.property(prefix + "lang") or identifier
             if identifier:
-                menu.addAction(label, lambda value=identifier: self.engine.command("set", option, value))
+                menu.addAction(label, lambda value=identifier: self.set_channel_playback(option, value))
+
+    def set_channel_playback(self, option, value):
+        self.engine.command("set", "video-aspect-override" if option == "aspect" else option, value)
+        if self.current is not None and self.state is not None:
+            self.library.set_playback(self.current, option, value)
 
     def mini_player(self):
         if getattr(self, "mini_state", None):
@@ -1082,8 +1096,91 @@ class Desktop(Window):
         if QMessageBox.question(
             self, self.t("Remove source"), self.t("Remove this source and its channels?")
         ) == QMessageBox.StandardButton.Yes:
-            self.library.remove(source.id)
+            try:
+                remove_playlist(self.library, source.id, backup=self.settings.value("backup/automatic", True, type=bool))
+            except (OSError, ValueError, DatabaseError):
+                self.data_error()
+                return
+            if self.playing_source == source.id:
+                self.stop()
             self.reload()
+
+    def data_error(self):
+        QMessageBox.warning(self, self.t("Data management"),
+                            self.t("The data operation failed. Check the file and try again."))
+
+    def export_data(self, source=None):
+        playlist = source is not None
+        title = "Export playlist" if playlist else "Full backup"
+        suffix = ".vionplaylist" if playlist else ".vionbackup"
+        default = "VION-playlist" if playlist else f"VION-backup-{datetime.now():%Y-%m-%d}"
+        path, _ = QFileDialog.getSaveFileName(self, self.t(title), default + suffix, f"VION (*{suffix})")
+        if path:
+            try:
+                export_backup(self.library, Path(path if path.endswith(suffix) else path + suffix),
+                              source_id=source.id if playlist else None)
+            except (OSError, ValueError, DatabaseError):
+                self.data_error()
+            else:
+                self.playlist_page.summary.setText(self.t("Export completed. Authentication data was excluded."))
+
+    def restore_data(self, *, playlist=False):
+        if self.tasks:
+            self.playlist_page.summary.setText(self.t("Wait for the current updates to finish."))
+            return
+        label = "Import playlist" if playlist else "Restore backup"
+        filters = "Playlists (*.vionplaylist *.json *.m3u *.m3u8)" if playlist else "VION (*.vionbackup)"
+        path, _ = QFileDialog.getOpenFileName(self, self.t(label), "", self.t(filters))
+        if not path:
+            return
+        if playlist and Path(path).suffix.lower() in {".json", ".m3u", ".m3u8"}:
+            self.edit_playlist()
+            page = self.playlist_page
+            page.kind.setCurrentIndex(page.kind.findData("local"))
+            page.location.setText(path)
+            return
+        try:
+            kind, payload = read_backup(path)
+            if (kind == "playlist") != playlist:
+                raise ValueError("Wrong backup type")
+        except (OSError, ValueError, DatabaseError, KeyError, TypeError, OverflowError, RecursionError):
+            self.data_error()
+            return
+        replace_all = False
+        if not playlist:
+            prompt = QMessageBox(self)
+            prompt.setWindowTitle(self.t(label))
+            prompt.setText(self.t("Choose how to restore the backup."))
+            merge = prompt.addButton(self.t("Merge with existing data"), QMessageBox.ButtonRole.AcceptRole)
+            replace_all_button = prompt.addButton(self.t("Back up and replace all data"), QMessageBox.ButtonRole.DestructiveRole)
+            prompt.addButton(self.t("Cancel"), QMessageBox.ButtonRole.RejectRole)
+            prompt.exec()
+            if prompt.clickedButton() not in (merge, replace_all_button):
+                return
+            replace_all = prompt.clickedButton() == replace_all_button
+        if self.tasks:
+            self.playlist_page.summary.setText(self.t("Wait for the current updates to finish."))
+            return
+        try:
+            restore(self.library, payload, replace_all=replace_all)
+        except (OSError, ValueError, DatabaseError, KeyError, TypeError, OverflowError, RecursionError):
+            self.data_error()
+            return
+        if replace_all:
+            self.stop()
+            self.current = self.selected_source = None
+            self.restored_preferences = True
+        self.reload()
+        self.refresh_programme_labels()
+        self.playlist_page.summary.setText(self.t("Restore completed. Relaunch VION to apply all settings."))
+
+    def open_data_folder(self, path):
+        try:
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+                raise OSError("Could not open folder")
+        except OSError:
+            self.data_error()
 
     def refresh_source(self, source):
         self.submit_source(source.name, source.kind, source.location, source.expected, source.headers, source.id)
@@ -1122,6 +1219,7 @@ class Desktop(Window):
             ("Decoder (next launch)", "decoder", ["videotoolbox-copy", "hardware-only", "no"], "videotoolbox-copy" if self.decoder == "videotoolbox" else self.decoder),
             ("Auto-refresh EPG", "auto_epg", ["On", "Off"], "On" if self.settings.value("auto_epg", False, type=bool) else "Off"),
             ("Download channel logos", "logos", ["On", "Off"], "On" if self.settings.value("logos", False, type=bool) else "Off"),
+            ("Automatic backups", "backup/automatic", ["On", "Off"], "On" if self.settings.value("backup/automatic", True, type=bool) else "Off"),
             ("Reconnect", "reconnect", ["On", "Off"], "On" if self.settings.value("reconnect", True, type=bool) else "Off"),
         ):
             combo = QComboBox()
@@ -1135,11 +1233,14 @@ class Desktop(Window):
             combo.setCurrentIndex(max(0, combo.findData(current)))
             combo.currentIndexChanged.connect(lambda index, name=key, widget=combo: self.setting(name, widget.itemData(index)))
             form.addRow(self.t(label), combo)
+        form.addRow(self.t("Data management"), QLabel(str(self.library.path.parent)))
+        form.addRow(self.button("Open data folder", lambda: self.open_data_folder(self.library.path.parent)))
+        form.addRow(self.button("Open backup folder", lambda: self.open_data_folder(backup_folder(self.library.path))))
         form.addRow(self.button("About & Updates", lambda: self.about_menu.settings_entry(dialog)))
         dialog.exec()
 
     def setting(self, key, value):
-        self.settings.setValue(key, value == "On" if key in {"reconnect", "auto_epg", "logos"} else value)
+        self.settings.setValue(key, value == "On" if key in {"reconnect", "auto_epg", "logos", "backup/automatic"} else value)
         if key == "logos":
             self.request_logos()
         if key == "theme":
@@ -1184,9 +1285,10 @@ class Desktop(Window):
         self.fullscreen_timer.stop()
         QApplication.instance().removeEventFilter(self)
         self.rerun.stop()
-        self.settings.setValue("rail_compact", self.rail_compact)
-        if not self.isFullScreen():
-            self.settings.setValue("geometry", self.saveGeometry())
-            if self.browser.isVisible():
-                self.settings.setValue("channel_width", self.browser.width())
+        if not self.restored_preferences:
+            self.settings.setValue("rail_compact", self.rail_compact)
+            if not self.isFullScreen():
+                self.settings.setValue("geometry", self.saveGeometry())
+                if self.browser.isVisible():
+                    self.settings.setValue("channel_width", self.browser.width())
         super().closeEvent(event)

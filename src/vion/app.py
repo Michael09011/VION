@@ -83,7 +83,7 @@ class Window(QMainWindow):
             self.state["engine_error"] = message
             self.fail(message)
             return
-        self.engine.load(uri, options[0] if options else {})
+        self.engine.load(uri, options[0] if options else {}, options[1] if len(options) > 1 else None)
 
     def fail(self, message):
         self.status.setText(message)
@@ -204,7 +204,19 @@ def main():
     else:
         from .desktop import Desktop
 
-        window = Desktop(items, args)
+        from sqlite3 import Error as DatabaseError
+        from .i18n import translate
+        from PySide6.QtCore import QSettings
+        from PySide6.QtWidgets import QMessageBox
+
+        try:
+            window = Desktop(items, args)
+        except (DatabaseError, OSError, ValueError):
+            language = QSettings().value("language", "en")
+            QMessageBox.critical(None, APP_NAME, translate(
+                language, "Could not safely open VION user data. Check available storage and file permissions."
+            ))
+            return 1
     window.show()
     return app.exec()
 
