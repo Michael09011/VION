@@ -8,6 +8,23 @@
 
 VION은 Apple Silicon Mac을 위한 네이티브 IPTV 플레이어입니다. Qt 창에서 libmpv로 영상을 렌더링하고, 지원되는 스트림에는 VideoToolbox 하드웨어 디코딩을 사용합니다.
 
+## IPTV 시청에 특화된 기능
+
+범용 미디어 플레이어나 스트림 테스트 도구를 살펴보고 있다면, VION에서 채널 목록 관리부터 즐겨찾기, 편성표 확인, 재생까지 한 앱에서 이어서 할 수 있습니다.
+
+- **플레이리스트 관리** · 로컬 M3U·JSON 파일과 원격 플레이리스트 URL을 등록하고, 목록별 또는 **전체 채널**에서 채널을 검색하거나 카테고리와 국가로 필터링할 수 있습니다.
+- **통합 채널 즐겨찾기** · 여러 플레이리스트의 채널을 한곳에 모아 원본 목록 이름을 확인하고, 순서를 바꾸거나 바로 재생할 수 있습니다.
+- **XMLTV 편성표** · XMLTV·XMLTV.GZ 파일이나 URL을 등록해 날짜별 편성표를 확인하고, 필요하면 채널을 수동으로 매핑하거나 편성표에서 바로 재생할 수 있습니다.
+- **Apple Silicon 디코딩** · 자동, 하드웨어 전용, 소프트웨어 전용 모드를 선택할 수 있습니다. 자동 모드에서는 VideoToolbox 하드웨어 디코딩을 사용하고, 필요한 경우 libmpv가 소프트웨어 디코딩으로 전환합니다. 전환 동작은 [0.2.0 ARM64 패키지](PROGRESS.md#020-package-and-regression-results)에서 확인했습니다.
+
+### v0.3.0 재생 검증 범위
+
+- **검증한 스트림** · Linux 개발 환경에서 libmpv와 FFmpeg의 소프트웨어 디코딩으로 테스트용 HEVC MPEG-TS, H.264 HLS, H.264 DASH(fMP4), H.264 HTTP-FLV 및 AES-128로 암호화된 HLS의 영상 출력을 확인했습니다.
+- **엔진과 앱의 지원 범위** · libmpv·FFmpeg의 포맷과 코덱 목록은 해당 라이브러리 빌드의 기능을 나타냅니다. v0.3.0 Apple Silicon 배포판의 포맷별 재생과 자동 전환은 별도 검증이 필요하며, SRT도 검증 범위에 포함되지 않았습니다.
+- **DRM 제한** · VION에는 Widevine·FairPlay·PlayReady용 DRM 라이선스 연동이 없습니다. ClearKey, SAMPLE-AES, CENC, CBCS 재생은 미검증입니다. AES-128 HLS 검증은 테스트용 매니페스트의 키 URI를 사용한 재생에 한정됩니다.
+
+자세한 내용은 [0.3.0 재생 검증 및 제한 사항](docs/playback-0.3.0.md)을 참고하세요.
+
 ## 설치
 
 1. [GitHub Releases](https://github.com/Michael09011/VION/releases)에서 `VION-<버전>-arm64.dmg`를 다운로드합니다.
