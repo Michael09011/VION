@@ -6,7 +6,7 @@ from urllib.parse import unquote, urlsplit
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QMessageBox, QPushButton, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QMenu, QMessageBox, QPushButton, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .playlist import headers
@@ -48,6 +48,8 @@ class PlaylistPage(QStackedWidget):
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self.playlist_actions)
         self.table.itemDoubleClicked.connect(lambda _: self.edit_selected())
         layout.addWidget(self.table, 1)
         actions = QHBoxLayout()
@@ -61,6 +63,15 @@ class PlaylistPage(QStackedWidget):
             actions.addWidget(window.button(label, callback))
         actions.addStretch()
         layout.addLayout(actions)
+        transfers = QHBoxLayout()
+        for label, callback in (
+            ("Full backup", window.export_data), ("Restore backup", window.restore_data),
+            ("Export playlist", lambda: self.with_selected(window.export_data)),
+            ("Import playlist", lambda: window.restore_data(playlist=True)),
+        ):
+            transfers.addWidget(window.button(label, callback))
+        transfers.addStretch()
+        layout.addLayout(transfers)
         self.summary = window.label(name="secondary")
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
@@ -131,6 +142,17 @@ class PlaylistPage(QStackedWidget):
         if source:
             callback(source)
 
+    def playlist_actions(self, point):
+        item = self.table.itemAt(point)
+        if not item:
+            return
+        self.table.selectRow(item.row())
+        source = self.selected()
+        menu = QMenu(self)
+        label = "Remove playlist favorite" if source.favorite else "Favorite playlist"
+        menu.addAction(self.window.t(label), lambda: self.window.favorite_playlist(source))
+        menu.exec(self.table.viewport().mapToGlobal(point))
+
     def edit_selected(self):
         self.with_selected(self.edit)
 
@@ -144,7 +166,7 @@ class PlaylistPage(QStackedWidget):
                 self.window.t("{count} skipped").format(count=source.skipped) if source.skipped else self.window.t("Ready")
             )
             for col, text in enumerate((
-                source.name, format_label(source), display_location(source),
+                (f"★ {source.name}" if source.favorite else source.name), format_label(source), display_location(source),
                 str(source.count), refreshed, status,
             )):
                 item = QTableWidgetItem(text)

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+- 앱 교체 후에도 플레이리스트와 환경설정을 같은 macOS 사용자 프로필에서 유지합니다.
+- 플레이리스트 관리에서 전체 백업, 병합·교체 복원, 플레이리스트 내보내기·가져오기를 지원합니다.
+- 프로필 변경과 플레이리스트 삭제 전에 자동 백업을 만들고 최근 5개를 보존합니다.
+- 플레이리스트 즐겨찾기와 채널별 화면 비율 및 트랙 선택을 저장합니다.
+
 ## 0.3.0 (development)
 
 - Browse and reorder individual channel favorites across playlists. Keep existing favorites when a refresh changes a stream URL and the playlist contains a unique matching station ID.

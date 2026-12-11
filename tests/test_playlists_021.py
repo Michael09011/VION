@@ -99,10 +99,12 @@ class PlaylistMigrationTests(unittest.TestCase):
             old_guide.set_mapping(99, guide_source, "news")
 
             library = Library(path)
-            with sqlite3.connect(path.with_suffix(".db.pre-source-migration")) as backup:
-                columns = {row[1] for row in backup.execute("PRAGMA table_info(sources)")}
-                self.assertNotIn("position", columns)
-                self.assertEqual(backup.execute("SELECT favorite FROM channels WHERE id=99").fetchone(), (1,))
+            from vion.backup import backup_folder, read_backup
+
+            backup, = backup_folder(path).glob("*.vionbackup")
+            _, payload = read_backup(backup)
+            saved, = payload["tables"]["channels"]
+            self.assertEqual((saved["id"], saved["favorite"]), (99, 1))
             entry, = library.entries()
             self.assertEqual((entry.id, entry.source_id, entry.favorite, entry.watched), (99, 42, True, 12))
             self.assertEqual(Guide(library).resolve(entry), (guide_source, "news", "Manual mapping"))

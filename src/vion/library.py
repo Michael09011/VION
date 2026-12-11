@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
 import sqlite3
-import tempfile
+import os
 import time
 
 from .playlist import MAX_PLAYLIST, Channel, Playlist, address, decode_playlist, is_web_url, parse_playlist
@@ -60,6 +60,7 @@ class Source:
     error: str
     count: int
     skipped: int
+    favorite: bool = False
 
 
 @dataclass(frozen=True)
@@ -72,16 +73,28 @@ class Entry:
 
 
 class Library:
-    def __init__(self, path):
+    def __init__(self, path, *, backup_migration=True):
         path = Path(path)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.path = path
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            os.close(fd)
         with closing(self.connect()) as db, db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
                 CREATE TABLE IF NOT EXISTS sources (
                     id INTEGER PRIMARY KEY, name TEXT NOT NULL,
                     kind TEXT NOT NULL, location TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS preferences (
+                    key TEXT PRIMARY KEY, value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS profile_meta (
+                    key TEXT PRIMARY KEY, value TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS channels (
                     id INTEGER PRIMARY KEY, source INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
@@ -97,22 +110,19 @@ class Library:
                 "format": "TEXT NOT NULL DEFAULT ''", "expected": "TEXT NOT NULL DEFAULT 'auto'",
                 "headers": "TEXT NOT NULL DEFAULT '{}'", "updated": "REAL",
                 "error": "TEXT NOT NULL DEFAULT ''", "position": "INTEGER NOT NULL DEFAULT 0",
-                "skipped": "INTEGER NOT NULL DEFAULT 0",
+                "skipped": "INTEGER NOT NULL DEFAULT 0", "favorite": "INTEGER NOT NULL DEFAULT 0",
             }
             missing = {name: declaration for name, declaration in source_columns.items() if name not in columns}
-            if missing and db.execute("SELECT 1 FROM sources LIMIT 1").fetchone():
-                self.backup_before_migration()
+            channel_columns = {row[1] for row in db.execute("PRAGMA table_info(channels)")}
+            existing = db.execute("SELECT 1 FROM sources LIMIT 1").fetchone()
+            if backup_migration and existing and (missing or "playback" not in channel_columns):
+                from .backup import automatic_backup, snapshot
+
+                automatic_backup(path, snapshot(db), "migration", source_version="legacy")
             for name, declaration in missing.items():
                 db.execute(f"ALTER TABLE sources ADD COLUMN {name} {declaration}")
-
-    def backup_before_migration(self):
-        backup = self.path.with_suffix(self.path.suffix + ".pre-source-migration")
-        if backup.exists():
-            return
-        with tempfile.NamedTemporaryFile(dir=self.path.parent) as pending:
-            with closing(self.connect()) as source, closing(sqlite3.connect(pending.name)) as target:
-                source.backup(target)
-            backup.hardlink_to(pending.name)
+            if "playback" not in channel_columns:
+                db.execute("ALTER TABLE channels ADD COLUMN playback TEXT NOT NULL DEFAULT '{}'")
 
     def connect(self):
         db = sqlite3.connect(self.path)
@@ -122,6 +132,12 @@ class Library:
     def save(self, name, kind, location, channels, source_id=None, *, format_=None, expected=None, headers=None, skipped=0):
         channels = list(channels)
         with closing(self.connect()) as db, db:
+            if source_id is None:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute(
+                    "SELECT id FROM sources WHERE kind=? AND location=? ORDER BY id LIMIT 1", (kind, location)
+                ).fetchone()
+                source_id = row[0] if row else None
             if source_id is None:
                 source_id = db.execute(
                     "INSERT INTO sources(name, kind, location, position) VALUES (?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM sources))", (name, kind, location)
@@ -143,12 +159,28 @@ class Library:
                 ):
                     previous.setdefault(tvg_id, []).append((identifier, key))
                     previous_keys.add(key)
+                from .backup import provider_identity
+
+                restored_keys = {channel.key: provider_identity(channel.key, asdict(channel)) for channel in channels}
+                restored_counts = Counter(restored_keys.values())
                 for channel in channels:
+                    if channel.key in previous_keys:
+                        continue
+                    restored = restored_keys[channel.key]
+                    if (restored != channel.key and restored in previous_keys
+                            and restored not in incoming and restored_counts[restored] == 1):
+                        db.execute("UPDATE channels SET provider_key=? WHERE source=? AND provider_key=?",
+                                   (channel.key, source_id, restored))
+                        previous_keys.remove(restored)
+                        previous_keys.add(channel.key)
+                        continue
                     matches = previous.get(channel.tvg_id, [])
                     if channel.tvg_id and tvg_counts[channel.tvg_id] == 1 and len(matches) == 1:
                         identifier, old_key = matches[0]
-                        if old_key not in incoming and channel.key not in previous_keys:
+                        if old_key in previous_keys and old_key not in incoming:
                             db.execute("UPDATE channels SET provider_key=? WHERE id=?", (channel.key, identifier))
+                            previous_keys.remove(old_key)
+                            previous_keys.add(channel.key)
                 db.execute("UPDATE channels SET active=0 WHERE source=?", (source_id,))
             db.executemany("""
                 INSERT INTO channels(source, provider_key, content) VALUES (?, ?, ?)
@@ -156,7 +188,7 @@ class Library:
             """, ((source_id, channel.key, json.dumps(asdict(channel), ensure_ascii=False))
                   for channel in channels))
             db.execute(
-                "DELETE FROM channels WHERE source=? AND active=0 AND favorite=0 AND watched IS NULL",
+                "DELETE FROM channels WHERE source=? AND active=0 AND favorite=0 AND watched IS NULL AND playback='{}'",
                 (source_id,),
             )
             db.execute("""
@@ -169,7 +201,7 @@ class Library:
         with closing(self.connect()) as db:
             rows = db.execute("""
                 SELECT id, name, kind, location, format, expected, headers, updated, error,
-                    (SELECT COUNT(*) FROM channels WHERE source=sources.id AND active=1), skipped
+                    (SELECT COUNT(*) FROM channels WHERE source=sources.id AND active=1), skipped, favorite
                 FROM sources ORDER BY position,id
             """).fetchall()
         return [Source(*row[:6], json.loads(row[6]), *row[7:]) for row in rows]
@@ -239,6 +271,20 @@ class Library:
             if 0 <= target < len(identifiers):
                 identifiers.insert(target, identifiers.pop(current))
                 db.executemany("UPDATE channels SET favorite=? WHERE id=?", enumerate(identifiers, 1))
+
+    def toggle_playlist_favorite(self, source_id):
+        with closing(self.connect()) as db, db:
+            db.execute("UPDATE sources SET favorite=NOT favorite WHERE id=?", (source_id,))
+
+    def playback(self, channel_id):
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT playback FROM channels WHERE id=?", (channel_id,)).fetchone()
+        return json.loads(row[0]) if row else {}
+
+    def set_playback(self, channel_id, option, value):
+        with closing(self.connect()) as db, db:
+            db.execute("UPDATE channels SET playback=json_set(playback, ?, ?) WHERE id=?",
+                       (f"$.{option}", value, channel_id))
 
     def watched(self, channel_id):
         with closing(self.connect()) as db, db:
