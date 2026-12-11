@@ -20,7 +20,11 @@ mkdir -p "$build_dir" "$output_dir"
 native_dir=$(mktemp -d "$build_dir/mpv.XXXXXX")
 image_dir=$(mktemp -d "$build_dir/image.XXXXXX")
 trap 'rm -rf "$native_dir" "$native_dir.licenses" "$image_dir"' EXIT
-"$python_bin" scripts/bundle_mpv.py "$mpv_library" "$native_dir"
+set -- "$mpv_library" "$native_dir"
+if [ -n "${VION_LIBAVFORMAT:-}" ]; then
+  set -- "$@" --avformat "$VION_LIBAVFORMAT"
+fi
+"$python_bin" scripts/bundle_mpv.py "$@"
 "$python_bin" scripts/make-icon.py src/vion/assets/brand.svg "$native_dir/VION.iconset"
 iconutil -c icns "$native_dir/VION.iconset" -o "$native_dir/VION.icns"
 "$python_bin" -m PyInstaller --noconfirm --name "$app_name" --windowed --onedir \

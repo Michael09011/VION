@@ -42,24 +42,43 @@ mounted=false
 
 ffmpeg -v error -f lavfi -i testsrc2=size=640x360:rate=25 -t 8 \
   -c:v libx265 -pix_fmt yuv420p "$scratch/hevc.mp4"
-"$python_bin" - "$scratch/VION.app/Contents/MacOS/VION" "$scratch/hevc.mp4" <<'PY'
+ffmpeg -v error -i "$scratch/hevc.mp4" -t 4 \
+  -c:v libx265 -pix_fmt yuv444p12le -tag:v hvc1 "$scratch/hevc-12bit.mp4"
+"$python_bin" - "$scratch/VION.app/Contents/MacOS/VION" "$scratch/hevc.mp4" "$scratch/hevc-12bit.mp4" <<'PY'
 import json
 import subprocess
 import sys
 
-app, media = sys.argv[1:]
+app, media, fallback_media = sys.argv[1:]
+
+
+def probe(mode, path, timeout="12"):
+    result = subprocess.run(
+        [app, "--probe", "--decoder", mode, "--timeout", timeout, path],
+        text=True, stdout=subprocess.PIPE, check=True, timeout=25,
+    )
+    print(result.stdout, end="")
+    records = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+    if len(records) != 1:
+        raise SystemExit(f"Expected one playback result in {mode} mode")
+    return records[0]
+
+
 for mode, expected in (
     ("videotoolbox-copy", "videotoolbox-copy"),
     ("hardware-only", "videotoolbox-copy"),
     ("no", "no"),
 ):
-    result = subprocess.run(
-        [app, "--probe", "--decoder", mode, "--timeout", "12", media],
-        text=True, stdout=subprocess.PIPE, check=True, timeout=25,
-    )
-    print(result.stdout, end="")
-    records = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
-    if not any(record.get("result") == "video_output" and record.get("hwdec") == expected
-               for record in records):
+    record = probe(mode, media)
+    if record.get("result") != "video_output" or record.get("hwdec") != expected:
         raise SystemExit(f"Installed app did not render video with the expected decoder in {mode} mode")
+
+record = probe("videotoolbox-copy", fallback_media)
+if (record.get("result") != "video_output" or record.get("hwdec") != "no"
+        or not record.get("hardware_decode_error")):
+    raise SystemExit("Installed app did not render with software decoding after a hardware error")
+
+record = probe("hardware-only", fallback_media, "5")
+if not record.get("hardware_decode_error") or record.get("video_output"):
+    raise SystemExit("Installed app did not restrict hardware-only mode to hardware decoding")
 PY
