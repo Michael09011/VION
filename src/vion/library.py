@@ -93,12 +93,13 @@ class Library:
             # Existing source and channel IDs remain valid for favorites, history and EPG.
             db.execute("BEGIN IMMEDIATE")
             columns = {row[1] for row in db.execute("PRAGMA table_info(sources)")}
-            missing = {name: declaration for name, declaration in {
+            source_columns = {
                 "format": "TEXT NOT NULL DEFAULT ''", "expected": "TEXT NOT NULL DEFAULT 'auto'",
                 "headers": "TEXT NOT NULL DEFAULT '{}'", "updated": "REAL",
                 "error": "TEXT NOT NULL DEFAULT ''", "position": "INTEGER NOT NULL DEFAULT 0",
                 "skipped": "INTEGER NOT NULL DEFAULT 0",
-            }.items() if name not in columns}
+            }
+            missing = {name: declaration for name, declaration in source_columns.items() if name not in columns}
             if missing and db.execute("SELECT 1 FROM sources LIMIT 1").fetchone():
                 self.backup_before_migration()
             for name, declaration in missing.items():
@@ -209,7 +210,7 @@ class Library:
                 db.execute("SELECT id, source, content, favorite, watched FROM channels WHERE active=1")
             ]
 
-    def favorite_ids(self, db):
+    def _favorite_ids(self, db):
         # Existing favorite=1 rows sort by ID until the user reorders them.
         return [row[0] for row in db.execute(
             "SELECT id FROM channels WHERE favorite>0 AND active=1 ORDER BY favorite,id"
@@ -217,7 +218,7 @@ class Library:
 
     def favorites(self):
         with closing(self.connect()) as db:
-            return self.favorite_ids(db)
+            return self._favorite_ids(db)
 
     def toggle_favorite(self, channel_id):
         with closing(self.connect()) as db, db:
@@ -230,7 +231,7 @@ class Library:
     def move_favorite(self, channel_id, offset):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            identifiers = self.favorite_ids(db)
+            identifiers = self._favorite_ids(db)
             if channel_id not in identifiers:
                 return
             current = identifiers.index(channel_id)

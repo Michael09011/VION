@@ -78,6 +78,11 @@ class Window(QMainWindow):
         }
         self.playback_started = False
         self.status.setText(f"{name} · Connecting")
+        if self.engine.hardware_only and sys.platform != "darwin":
+            message = "VideoToolbox decoding requires macOS"
+            self.state["engine_error"] = message
+            self.fail(message)
+            return
         self.engine.load(uri, options[0] if options else {})
 
     def fail(self, message):
