@@ -6,8 +6,9 @@ from threading import Thread
 import tempfile
 from datetime import datetime, timedelta
 import sys
-from PySide6.QtCore import QSettings, QTimer
+from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtGui import QSurfaceFormat
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from vion.desktop import Desktop, SourceTask
 from vion.library import Library
@@ -15,6 +16,7 @@ from vion.guide_ui import GuideTask
 parser = ArgumentParser(description="Verify the VION desktop with synthetic HTTP media")
 parser.add_argument("media_dir", type=Path)
 parser.add_argument("screenshot", nargs="?", type=Path)
+parser.add_argument("--software", action="store_true", help="verify software decoding on a development host")
 parser.add_argument("--reconnect", action="store_true", help="return a 404 for the first stream request")
 arguments = parser.parse_args()
 media_dir = arguments.media_dir.resolve()
@@ -44,13 +46,14 @@ QSurfaceFormat.setDefaultFormat(surface)
 app = QApplication([])
 app.setOrganizationName("VIONSmoke")
 app.setApplicationName("VIONSmoke")
+QSettings().setValue("updates/automatic", False)
 library = Library(Path(root.name) / "test.sqlite3")
 playlist = Path(root.name) / "feed.m3u"
 playlist.write_text(
     '#EXTM3U\n#EXTINF:-1 group-title="Local",Synthetic HEVC\n'
     f"http://127.0.0.1:{server.server_port}/hevc.ts\n"
 )
-window = Desktop([], Namespace(decoder=None, probe=False), library)
+window = Desktop([], Namespace(decoder="no" if arguments.software else None, probe=False), library)
 window.show()
 job = SourceTask(library, "Fixture", "local", str(playlist), None)
 now = datetime.now().astimezone()
@@ -79,9 +82,13 @@ def verify():
         assert window.list.count() == 0
         window.search.setText("HEVC")
         window.list.setCurrentRow(0)
-        window.favorite()
+        rect = window.list.visualItemRect(window.list.currentItem())
+        QTest.mouseClick(window.list.viewport(), Qt.MouseButton.LeftButton,
+                         pos=window.channel_delegate.favorite_rect(rect).center())
+        QApplication.processEvents()
         window.select("Favorites")
         assert window.list.count() == 1
+        assert "Fixture" in window.list.item(0).toolTip()
         window.activate(library.entries()[0].id)
         QTimer.singleShot(5300 if arguments.reconnect else 2300, playback)
     except Exception as error:
@@ -91,7 +98,7 @@ def playback():
     try:
         assert window.playback_started, window.state
         assert window.retries == int(arguments.reconnect), window.retries
-        assert window.state["hwdec"] == "videotoolbox-copy", window.state
+        assert window.state["hwdec"] == ("no" if arguments.software else "videotoolbox-copy"), window.state
         assert library.entries()[0].watched
         assert window.programme.text() == "Now  Fixture programme"
         assert 45 <= window.programme_progress.value() <= 55

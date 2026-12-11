@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 (development)
+
+- Browse and reorder individual channel favorites across playlists. Keep existing favorites when a refresh changes a stream URL and the playlist contains a unique matching station ID.
+- Accept allowlisted IPTV request headers in URL options and Kodi stream headers.
+- Select automatic, hardware-only or software-only decoding and copy playback diagnostics.
+- Retry selected transient HTTP errors and timeouts with bounded backoff.
+
 ## 0.2.3
 
 - 전체화면에서 영상 영역을 화면 끝까지 확장하고 남는 영역을 검은색으로 표시합니다.

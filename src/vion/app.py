@@ -11,7 +11,7 @@ from PySide6.QtGui import QSurfaceFormat
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMainWindow, QPushButton, QVBoxLayout, QWidget
 
 from .audio import process_output_active
-from .mpv import Engine
+from .mpv import DECODERS, Engine
 from .player import Video
 from .version import APP_NAME, VERSION
 
@@ -78,6 +78,11 @@ class Window(QMainWindow):
         }
         self.playback_started = False
         self.status.setText(f"{name} · Connecting")
+        if self.engine.hardware_only and sys.platform != "darwin":
+            message = "VideoToolbox decoding requires macOS"
+            self.state["engine_error"] = message
+            self.fail(message)
+            return
         self.engine.load(uri, options[0] if options else {})
 
     def fail(self, message):
@@ -102,6 +107,12 @@ class Window(QMainWindow):
                 self.state[diagnostic] = events[diagnostic]
         if "error" in events:
             self.state["engine_error"] = events["error"]
+        hardware = prop("hwdec-current") if self.playback_started else None
+        if (self.engine.hardware_only and self.playback_started and prop("video-params/w")
+                and hardware and not hardware.startswith("videotoolbox")):
+            self.engine.command("stop")
+            events["error"] = self.state["engine_error"] = "VideoToolbox decoding unavailable"
+            self.playback_started = False
         if self.playback_started and prop("video-out-params/w") and self.video.isValid():
             self.state.update({
                 label: prop(key) for label, key in {
@@ -110,7 +121,8 @@ class Window(QMainWindow):
                     "hwdec": "hwdec-current", "audio_device": "current-ao",
                     "av_sync_seconds": "avsync", "container": "file-format",
                     "audio_position": "audio-pts", "audio_output_format": "audio-out-params/format",
-                    "playback_position": "time-pos",
+                    "playback_position": "time-pos", "pixel_format": "video-params/pixelformat",
+                    "bit_depth": "video-params/plane-depth", "interlaced": "video-frame-info/interlaced",
                 }.items()
             })
             if self.args.probe and not self.state["video_output"]:
@@ -132,7 +144,7 @@ class Window(QMainWindow):
             )
             self.state.update(
                 cpu_percent=round(100 * (time.process_time() - self.cpu_started) / elapsed, 1),
-                process_peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                process_peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024),
                 coreaudio_process_output_active=process_output_active(),
                 audible_output="manual listening required",
             )
@@ -159,7 +171,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", nargs="*", type=Path)
     parser.add_argument("--playlist", type=Path)
-    parser.add_argument("--decoder", choices=("videotoolbox-copy", "videotoolbox", "no"))
+    parser.add_argument("--decoder", choices=DECODERS)
     parser.add_argument("--probe", action="store_true")
     parser.add_argument("--timeout", type=float, default=15)
     parser.add_argument("--hold", type=float, default=0.75, help="seconds to observe after first visible output")

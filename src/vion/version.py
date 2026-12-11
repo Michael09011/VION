@@ -2,8 +2,8 @@
 import re
 
 APP_NAME = "VION"
-VERSION = "0.2.3"
-BUILD_NUMBER = "203"
+VERSION = "0.3.0"
+BUILD_NUMBER = "300"
 BUNDLE_IDENTIFIER = "com.vion.player"
 REPOSITORY = "Michael09011/VION"
 

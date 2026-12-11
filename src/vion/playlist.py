@@ -6,7 +6,7 @@ import io
 import json
 from pathlib import Path
 import re
-from urllib.parse import quote, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urljoin, urlsplit, urlunsplit
 
 MAX_PLAYLIST = 32 * 1024 * 1024
 ATTR = re.compile(r'([\w-]+)\s*=\s*(?:"([^"]*)"|([^\s"]+))')
@@ -44,6 +44,19 @@ def address(value, base="", *, web=False):
         ))
     except ValueError:
         return ""
+
+
+def encoded_headers(value):
+    if value.count("&") >= 64:
+        return {}
+    return headers(dict(parse_qsl(value, max_num_fields=64)))
+
+
+def stream_options(value):
+    url, separator, suffix = value.partition("|")
+    if separator and "=" in suffix:
+        return url, encoded_headers(suffix)
+    return value, {}
 
 
 def is_web_url(value):
@@ -181,7 +194,8 @@ def _json_channels(document, base):
             continue
         name = next((text(row.get(key)) for key in ("name", "title", "tvg_name") if text(row.get(key))), "")
         stream = next((text(row.get(key)) for key in ("stream_url", "url", "file", "link", "stream") if text(row.get(key))), "")
-        url = address(stream, base)
+        stream_url, url_headers = stream_options(stream)
+        url = address(stream_url, base)
         aliases = row.get("channels")
         aliases = [text(value) for value in aliases if text(value)] if isinstance(aliases, list) else []
         quality = row.get("quality")
@@ -204,7 +218,7 @@ def _json_channels(document, base):
             identifier(row.get("epg_id") or row.get("epg")),
             identifier(row.get("tvg_id") or row.get("tvgId")),
             row.get("live", True) is not False, row.get("featured") is True,
-            headers(supplied | {key: row[key] for key in ("user-agent", "referer", "origin") if key in row}),
+            headers(supplied | {key: row[key] for key in ("user-agent", "referer", "origin") if key in row}) | url_headers,
             aliases,
         ))
     return channels, len(rows)
@@ -228,11 +242,16 @@ def _m3u_channels(document, base):
             key, sep, value = line.split(":", 1)[1].partition("=")
             if sep:
                 hints[key.strip()] = value.strip()
+        elif line.upper().startswith("#KODIPROP:"):
+            key, _, value = line.split(":", 1)[1].partition("=")
+            if key.lower() == "inputstream.adaptive.stream_headers":
+                hints.update(encoded_headers(value))
         elif line.upper().startswith("#EXTGRP:"):
             attributes["group-title"] = line.split(":", 1)[1].strip()
         elif not line.startswith("#"):
             total += 1
-            url = address(line, base if extended else "")
+            stream_url, url_headers = stream_options(line)
+            url = address(stream_url, base if extended else "")
             if url:
                 tvg_name = attributes.get("tvg-name", "")
                 channels.append(Channel(
@@ -240,7 +259,7 @@ def _m3u_channels(document, base):
                     address(attributes.get("tvg-logo"), base, web=True),
                     attributes.get("group-title", attributes.get("group", "")),
                     attributes.get("tvg-country", ""), tvg_id=attributes.get("tvg-id", attributes.get("tvgid", "")),
-                    headers=headers(attributes | hints),
+                    headers=headers(attributes | hints) | url_headers,
                     aliases=[tvg_name] if tvg_name else [],
                 ))
             attributes, hints, name = {}, {}, ""

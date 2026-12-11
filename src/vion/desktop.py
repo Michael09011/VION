@@ -10,7 +10,7 @@ from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
-    QProgressBar, QSizePolicy, QSlider, QSplitter, QStackedWidget, QStatusBar, QVBoxLayout, QWidget,
+    QProgressBar, QSizePolicy, QSlider, QSplitter, QStackedWidget, QStatusBar, QPlainTextEdit, QVBoxLayout, QWidget,
 )
 
 from .about import AboutMenu
@@ -24,7 +24,7 @@ from .source_ui import PlaylistPage, format_label
 
 import httpx
 from .logos import Logos
-from .mpv import Engine
+from .mpv import DECODERS, Engine
 
 class Result(QObject):
     complete = Signal(object, object)
@@ -91,7 +91,7 @@ class Desktop(Window):
         self.settings = QSettings()
         self.language = self.settings.value("language", "en")
         decoder = args.decoder or self.settings.value("decoder", "videotoolbox-copy")
-        if decoder not in {"videotoolbox-copy", "videotoolbox", "no"}:
+        if decoder not in DECODERS:
             decoder = "videotoolbox-copy"
         self.decoder = decoder
         self.initial_items = items
@@ -102,6 +102,7 @@ class Desktop(Window):
         self.guide = Guide(self.library)
         self.current = None
         self.entries = []
+        self.favorite_order = {}
         self.playlists = {}
         self.selected_source = None
         self.pending_sources = set()
@@ -362,8 +363,6 @@ class Desktop(Window):
         toolbar = QHBoxLayout()
         self.browser_heading = self.label("", "panelTitle")
         toolbar.addWidget(self.browser_heading, 1)
-        self.star = self.action("Toggle favorite for selected channel", "favorite", self.favorite, text=False)
-        toolbar.addWidget(self.star)
         listing.addLayout(toolbar)
         self.search = QLineEdit(placeholderText=self.t("Search channels"))
         self.search.setObjectName("channelSearch")
@@ -386,6 +385,9 @@ class Desktop(Window):
         self.list.setMouseTracking(True)
         self.channel_delegate = ChannelDelegate(self.list)
         self.list.setItemDelegate(self.channel_delegate)
+        self.channel_delegate.favorite_clicked.connect(self.toggle_channel_favorite, Qt.ConnectionType.QueuedConnection)
+        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self.channel_menu)
         self.list.verticalScrollBar().valueChanged.connect(lambda _: self.request_logos())
         self.list.itemActivated.connect(lambda item: self.activate(item.data(Qt.ItemDataRole.UserRole)))
         listing.addWidget(self.list, 1)
@@ -557,6 +559,8 @@ class Desktop(Window):
             self.video_stack.setCurrentWidget(self.empty_video)
 
     def scope(self):
+        if self.mode == "Favorites":
+            return [entry for entry in self.entries if entry.favorite]
         if self.mode == "Channels":
             return self.entries
         return [entry for entry in self.entries if entry.source_id == self.selected_source]
@@ -604,6 +608,7 @@ class Desktop(Window):
 
     def reload(self):
         self.entries = self.library.entries()
+        self.favorite_order = {identifier: position for position, identifier in enumerate(self.library.favorites())}
         self.playlists = {source.id: source for source in self.library.playlists()}
         if self.selected_source not in self.playlists:
             saved = self.settings.value("selected_playlist", type=int)
@@ -641,12 +646,13 @@ class Desktop(Window):
             row for row in self.scope() if
             (not category or row.channel.category == category)
             and (not country or row.channel.country == country)
-            and (not query or query in f"{row.channel.name} {row.channel.category}".casefold())
-            and (self.mode != "Favorites" or row.favorite)
+            and (not query or query in self.channel_search_text(row))
             and (self.mode != "Recent" or row.watched is not None)
         ]
         if self.mode == "Recent":
             rows.sort(key=lambda row: row.watched, reverse=True)
+        elif self.mode == "Favorites":
+            rows.sort(key=lambda row: self.favorite_order.get(row.id, len(self.favorite_order)))
         elif self.mode == "Home":
             rows.sort(key=lambda row: (not row.channel.featured, row.channel.name.casefold()))
         else:
@@ -658,9 +664,13 @@ class Desktop(Window):
             channel = row.channel
             item = QListWidgetItem(channel.name, self.list)
             item.setData(FAVORITE_ROLE, row.favorite)
-            item.setData(PROGRAMME_ROLE, self.programmes.get(row.id) or self.category_label(channel.category))
+            subtitle = self.programmes.get(row.id) or self.category_label(channel.category)
+            source = self.playlists.get(row.source_id)
+            if self.mode == "Favorites" and source:
+                subtitle = " · ".join(part for part in (source.name, subtitle) if part)
+            item.setData(PROGRAMME_ROLE, subtitle)
             item.setData(Qt.ItemDataRole.UserRole, row.id)
-            item.setToolTip(channel.name + (f"\n{self.category_label(channel.category)}" if channel.category else ""))
+            item.setToolTip("\n".join(part for part in (channel.name, subtitle) if part))
             item.setData(PLAYING_ROLE, row.id == self.current and self.state is not None)
             item.setData(Qt.ItemDataRole.UserRole + 1, channel.logo)
             item.setIcon(self.logos.icon(channel.logo))
@@ -671,6 +681,13 @@ class Desktop(Window):
         self.channel_empty.setVisible(self.list.count() == 0)
         self.list.setVisible(self.list.count() > 0)
         QTimer.singleShot(0, self.request_logos)
+
+    def channel_search_text(self, row):
+        source = self.playlists.get(row.source_id)
+        text = f"{row.channel.name} {row.channel.category}"
+        if source and self.mode == "Favorites":
+            text += f" {source.name}"
+        return text.casefold()
 
     def request_logos(self):
         if not self.settings.value("logos", False, type=bool) or not self.browser.isVisible():
@@ -686,10 +703,27 @@ class Desktop(Window):
                 item.setIcon(icon)
         self.request_logos()
 
-    def favorite(self):
-        if item := self.list.currentItem():
-            self.library.toggle_favorite(item.data(Qt.ItemDataRole.UserRole))
-            self.reload()
+    def toggle_channel_favorite(self, identifier):
+        self.library.toggle_favorite(identifier)
+        self.reload()
+
+    def channel_menu(self, point):
+        item = self.list.itemAt(point)
+        if not item:
+            return
+        self.list.setCurrentItem(item)
+        identifier = item.data(Qt.ItemDataRole.UserRole)
+        menu = QMenu(self)
+        label = "Remove from favorites" if item.data(FAVORITE_ROLE) else "Add to favorites"
+        menu.addAction(self.t(label), lambda: self.toggle_channel_favorite(identifier))
+        if self.mode == "Favorites":
+            for label, offset in (("Move favorite up", -1), ("Move favorite down", 1)):
+                menu.addAction(self.t(label), lambda direction=offset: self.move_favorite(identifier, direction))
+        menu.exec(self.list.viewport().mapToGlobal(point))
+
+    def move_favorite(self, identifier, offset):
+        self.library.move_favorite(identifier, offset)
+        self.reload()
 
     def media_for(self, entry):
         source = self.playlists.get(entry.source_id)
@@ -745,7 +779,12 @@ class Desktop(Window):
 
     def step(self, direction):
         source = self.playing_source if self.playing_source is not None else self.selected_source
-        rows = [entry for entry in self.entries if entry.source_id == source and self.media_for(entry)[0]]
+        if self.mode == "Favorites":
+            favorite_ids = [self.list.item(index).data(Qt.ItemDataRole.UserRole) for index in range(self.list.count())]
+            entries = {entry.id: entry for entry in self.entries}
+            rows = [entries[identifier] for identifier in favorite_ids if self.media_for(entries[identifier])[0]]
+        else:
+            rows = [entry for entry in self.entries if entry.source_id == source and self.media_for(entry)[0]]
         if rows:
             cursor = next((index for index, entry in enumerate(rows) if entry.id == self.current), None)
             index = (cursor + direction) % len(rows) if cursor is not None else (0 if direction > 0 else len(rows) - 1)
@@ -895,9 +934,17 @@ class Desktop(Window):
         aspect = self.aspect_menu = menu.addMenu(self.t("Aspect ratio"))
         for label, value in (("Original", "no"), ("16:9", "16:9"), ("4:3", "4:3")):
             aspect.addAction(self.t(label), lambda mode=value: self.engine.command("set", "video-aspect-override", mode))
-        for label, kind, key in (("Audio track", "audio", "aid"), ("Subtitle track", "sub", "sid")):
+        for label, kind, key in (("Video track", "video", "vid"), ("Audio track", "audio", "aid"), ("Subtitle track", "sub", "sid")):
             tracks = menu.addMenu(self.t(label))
             tracks.aboutToShow.connect(lambda sub=tracks, media=kind, option=key: self.fill_tracks(sub, media, option))
+        favorite = menu.addAction(self.t("Add to favorites"), lambda: self.toggle_channel_favorite(self.current))
+
+        def update_favorite_action():
+            entry = next((entry for entry in self.entries if entry.id == self.current), None)
+            favorite.setEnabled(entry is not None and self.state is not None)
+            favorite.setText(self.t("Remove from favorites" if entry and entry.favorite else "Add to favorites"))
+
+        menu.aboutToShow.connect(update_favorite_action)
         self.always_on_top_action = menu.addAction(self.t("Toggle always on top"), self.toggle_top)
         self.mini_player_action = menu.addAction(self.t("Mini player"), self.mini_player)
         return menu
@@ -976,8 +1023,8 @@ class Desktop(Window):
                 self.reload()
         if (
             self.state.get("engine_error") and self.target[3]
-            and self.state.get("http_status") not in {401, 403, 410, 451}
-            and self.state.get("network_error") != "TLS certificate verification"
+            and (self.state.get("network_error") == "Network timeout"
+                 or self.state.get("http_status") in {404, 408, 425, 429, 500, 502, 503, 504})
             and self.settings.value("reconnect", True, type=bool)
             and self.retries < 3 and not self.rerun.isActive()
         ):
@@ -997,6 +1044,8 @@ class Desktop(Window):
         resolution = f"{width}×{height}" if width and height else quality
         hardware = state.get("hwdec")
         decoder = "HW" if hardware and hardware != "no" else "SW" if hardware == "no" else ""
+        if decoder == "SW" and state.get("software_fallback"):
+            decoder = "HW → SW"
         self.badges[-1].setToolTip(hardware or "")
         for badge, value in zip(self.badges, (self.t("LIVE") if live else "", resolution, codec, decoder)):
             if badge.text() != value:
@@ -1070,15 +1119,19 @@ class Desktop(Window):
         for label, key, options, current in (
             ("Language (next launch)", "language", ["en", "ko", "ja"], self.language),
             ("Appearance", "theme", ["Dark", "Light", "System"], self.settings.value("theme", "Dark")),
-            ("Decoder (next launch)", "decoder", ["videotoolbox-copy", "videotoolbox", "no"], self.decoder),
+            ("Decoder (next launch)", "decoder", ["videotoolbox-copy", "hardware-only", "no"], "videotoolbox-copy" if self.decoder == "videotoolbox" else self.decoder),
             ("Auto-refresh EPG", "auto_epg", ["On", "Off"], "On" if self.settings.value("auto_epg", False, type=bool) else "Off"),
             ("Download channel logos", "logos", ["On", "Off"], "On" if self.settings.value("logos", False, type=bool) else "Off"),
             ("Reconnect", "reconnect", ["On", "Off"], "On" if self.settings.value("reconnect", True, type=bool) else "Off"),
         ):
             combo = QComboBox()
             language_labels = {"en": "English", "ko": "한국어", "ja": "日本語"}
+            decoder_labels = {"videotoolbox-copy": "Automatic", "hardware-only": "Hardware only", "no": "Software only"}
             for value in options:
-                combo.addItem(language_labels.get(value, self.t(value)), value)
+                label_text = decoder_labels[value] if key == "decoder" else value
+                combo.addItem(language_labels.get(value, self.t(label_text)), value)
+            if key == "decoder":
+                combo.setToolTip(self.t("Software decoding can increase CPU and battery use."))
             combo.setCurrentIndex(max(0, combo.findData(current)))
             combo.currentIndexChanged.connect(lambda index, name=key, widget=combo: self.setting(name, widget.itemData(index)))
             form.addRow(self.t(label), combo)
@@ -1093,18 +1146,39 @@ class Desktop(Window):
             self.apply_theme()
 
     def diagnostics(self):
-        dialog = QMessageBox(self)
+        dialog = QDialog(self)
         dialog.setWindowTitle(self.t("Playback diagnostics"))
-        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.resize(660, 460)
+        layout = QVBoxLayout(dialog)
         lines = [f"{self.t('Engine')}: {self.engine.property('mpv-version') or 'libmpv'}",
+                 f"FFmpeg: {self.engine.property('ffmpeg-version') or self.t('Unknown')}",
                  f"{self.t('Reconnect attempts')}: {self.retries}"]
         if self.state:
-            lines.extend(f"{key}: {value}" for key, value in self.state.items() if value is not None)
+            lines.extend(f"{key}: {value}" for key, value in self.state.items() if value is not None and key != "channel")
             for key in ("video-bitrate", "audio-bitrate", "cache-buffering-state", "decoder-frame-drop-count"):
                 if value := self.engine.property(key):
                     lines.append(f"{key}: {value}")
-        dialog.setText("\n".join(lines))
+        for key, value in self.engine.ffmpeg_capabilities().items():
+            lines.append(f"{self.t(key)}: {value}")
+        report = "\n".join(lines)
+        view = QPlainTextEdit(report)
+        view.setReadOnly(True)
+        layout.addWidget(view)
+        controls = QHBoxLayout()
+        controls.addWidget(self.button("Copy diagnostics", lambda: QApplication.clipboard().setText(report)))
+        controls.addWidget(self.button("Export diagnostics", lambda: self.export_diagnostics(dialog, report)))
+        controls.addStretch()
+        controls.addWidget(self.button("Close", dialog.accept))
+        layout.addLayout(controls)
         dialog.exec()
+
+    def export_diagnostics(self, dialog, report):
+        path, _ = QFileDialog.getSaveFileName(dialog, self.t("Export diagnostics"), "vion-diagnostics.txt")
+        if path:
+            try:
+                Path(path).write_text(report + "\n", encoding="utf-8")
+            except OSError:
+                QMessageBox.warning(dialog, self.t("Playback diagnostics"), self.t("Could not save diagnostics."))
 
     def closeEvent(self, event):
         self.fullscreen_timer.stop()
