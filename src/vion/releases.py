@@ -2,9 +2,13 @@
 from dataclasses import asdict, dataclass
 from datetime import timezone
 from email.utils import parsedate_to_datetime
+from hashlib import sha256
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+import os
 import re
 import time
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import httpx
 
@@ -40,6 +44,13 @@ class Release:
     notes: str
     prerelease: bool
     arm64_dmg: str = ""
+    digest: str = ""
+    size: int = 0
+
+    @property
+    def verified_download(self):
+        return bool(self.arm64_dmg and re.fullmatch(r"sha256:[a-f0-9]{64}", self.digest)
+                    and 0 < self.size <= 512 * 1024**2)
 
     @property
     def page(self):
@@ -94,9 +105,13 @@ def _parse_release(payload):
         return None
     notes = payload.get("body")
     assets = payload.get("assets")
-    asset = next((url for item in assets if (url := _official_asset(item, tag))), "") if isinstance(assets, list) else ""
+    item = next((item for item in assets if _official_asset(item, tag)), {}) if isinstance(assets, list) else {}
+    url = _official_asset(item, tag)
+    digest = item.get("digest")
+    size = item.get("size")
     return Release(tag, notes[:60_000] if isinstance(notes, str) else "",
-                   payload.get("prerelease") is True or not key[1], asset)
+                   payload.get("prerelease") is True or not key[1], url,
+                   digest if isinstance(digest, str) else "", size if type(size) is int else 0)
 
 
 def _retry_at(response, now):
@@ -183,5 +198,54 @@ def cached_release(record):
         "draft": False, "tag_name": tag, "body": local.get("notes"),
         "prerelease": local.get("prerelease"),
         "assets": [{"name": f"{APP_NAME}-{tag.removeprefix('v')}-arm64.dmg",
-                    "browser_download_url": local.get("arm64_dmg")}],
+                    "browser_download_url": local.get("arm64_dmg"),
+                    "digest": local.get("digest"), "size": local.get("size")}],
     })
+
+def download_release(release, destination, *, transport=None):
+    """Download only the checked GitHub asset and expose it after size/hash verification."""
+    if not release.verified_download:
+        raise ValueError("Missing verified download metadata")
+    name = f"{APP_NAME}-{release.version}-arm64.dmg"
+    if not _official_asset({"name": name, "browser_download_url": release.arm64_dmg}, release.tag):
+        raise ValueError("Not an official VION asset")
+    destination = Path(destination)
+    if destination.suffix.lower() != ".dmg" or destination.exists() or destination.is_symlink():
+        raise ValueError("Choose a new DMG filename")
+    address = release.arm64_dmg
+    temp = None
+    digest = sha256()
+    count = 0
+    deadline = time.monotonic() + 300
+    try:
+        with httpx.Client(timeout=15, transport=transport, follow_redirects=False) as client:
+            for _ in range(6):
+                parts = urlsplit(address)
+                if parts.scheme != "https" or parts.netloc not in {
+                    "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"
+                }:
+                    raise ValueError("Unexpected download destination")
+                with client.stream("GET", address, headers={"Accept-Encoding": "identity"}) as response:
+                    if response.is_redirect:
+                        address = urljoin(address, response.headers["Location"])
+                        continue
+                    if response.status_code != 200:
+                        raise ValueError("Download was not successful")
+                    with NamedTemporaryFile(dir=destination.parent, prefix=".vion-update-", delete=False) as stream:
+                        temp = Path(stream.name)
+                        for chunk in response.iter_bytes(256 * 1024):
+                            count += len(chunk)
+                            if count > release.size or time.monotonic() > deadline:
+                                raise ValueError("Unexpected download size or time")
+                            digest.update(chunk)
+                            stream.write(chunk)
+                    break
+            else:
+                raise ValueError("Too many download redirects")
+        if count != release.size or "sha256:" + digest.hexdigest() != release.digest:
+            raise ValueError("Update file failed verification")
+        os.link(temp, destination)
+        return destination
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)

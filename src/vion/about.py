@@ -3,17 +3,18 @@ from datetime import datetime
 import json
 from pathlib import Path
 import platform
+import httpx
 import sys
 import time
 
-from PySide6.QtCore import QObject, QRunnable, QSize, QThreadPool, QTimer, Qt, QUrl, Signal
+from PySide6.QtCore import QObject, QRunnable, QSize, QThreadPool, QStandardPaths, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QIcon
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout,
+    QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout,
 )
 
 from .appearance import BRAND_PATH
-from .releases import CHECK_INTERVAL, cached_release, fetch_release, version_key
+from .releases import CHECK_INTERVAL, cached_release, download_release, fetch_release, version_key
 from .version import APP_NAME, BUILD_NUMBER, RELEASES_URL, REPOSITORY_URL, VERSION
 
 MESSAGES = {
@@ -41,6 +42,21 @@ class ReleaseJob(QRunnable):
 
     def run(self):
         self.signals.finished.emit(self.request(self.previews))
+
+ 
+class DownloadJob(QRunnable):
+    def __init__(self, release, destination):
+        super().__init__()
+        self.signals = ReleaseSignals()
+        self.release = release
+        self.destination = destination
+
+    def run(self):
+        try:
+            result = download_release(self.release, self.destination)
+        except (OSError, ValueError, KeyError, httpx.HTTPError):
+            result = None
+        self.signals.finished.emit(result)
 
 
 class Updates(QObject):
@@ -206,6 +222,10 @@ class AboutDialog(QDialog):
         actions = QHBoxLayout()
         self.check_button = window.button("Check for updates", lambda: updates.check(manual=True))
         actions.addWidget(self.check_button)
+        self.download_job = None
+        self.downloaded = None
+        self.downloaded_tag = None
+        self.download_status = ""
         self.download = window.button("Open release", self.open_release)
         actions.addWidget(self.download)
         actions.addStretch()
@@ -235,16 +255,50 @@ class AboutDialog(QDialog):
                 message = t("This installation is newer than the latest release")
         else:
             message = t(MESSAGES.get(status, "No update check has run"))
-        self.status.setText(message)
+        self.status.setText(t(self.download_status) if self.download_status else message)
         self.check_button.setEnabled(not self.updates.busy)
         self.notes.setPlainText(release.notes if release and release.notes else t("No release notes available"))
-        self.download.setEnabled(bool(release))
-        self.download.setText(t("Download ARM64 DMG" if release and release.arm64_dmg else "Open release"))
+        checked_download = bool(release and status == "ok" and release.comparison > 0 and release.verified_download)
+        self.download.setEnabled(bool(release and not self.download_job))
+        if release and self.downloaded_tag == release.tag and self.downloaded and self.downloaded.is_file():
+            key = "Open downloaded DMG"
+        elif checked_download:
+            key = "Download ARM64 DMG"
+        else:
+            key = "Open release"
+        self.download.setText(t(key))
 
     def open_release(self):
-        release = cached_release(self.updates.saved())
-        if release:
-            open_link(release.arm64_dmg or release.page)
+        state = self.updates.saved()
+        release = cached_release(state)
+        if not release or self.download_job:
+            return
+        if self.downloaded_tag == release.tag and self.downloaded and self.downloaded.is_file():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.downloaded)))
+            return
+        if state.get("status") != "ok" or release.comparison <= 0 or not release.verified_download:
+            open_link(release.page)
+            return
+        directory = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation))
+        name = directory / f"{APP_NAME}-{release.version}-arm64.dmg"
+        target, _ = QFileDialog.getSaveFileName(self, self.window.t("Download ARM64 DMG"), str(name), "DMG (*.dmg)")
+        if not target:
+            return
+        self.download_status = "Downloading and verifying DMG…"
+        job = DownloadJob(release, target)
+        self.download_job = job
+        job.signals.finished.connect(self.download_finished, Qt.ConnectionType.QueuedConnection)
+        self.updates.pool.start(job)
+        self.refresh()
+
+    def download_finished(self, path):
+        job, self.download_job = self.download_job, None
+        if path:
+            self.downloaded, self.downloaded_tag = path, job.release.tag
+            self.download_status = "DMG verified. Open it to install manually."
+        else:
+            self.download_status = "Download failed or could not be verified. No update was installed."
+        self.refresh()
 
     def licenses(self):
         dialog = QDialog(self)

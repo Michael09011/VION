@@ -1,8 +1,11 @@
 import unittest
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import httpx
 
-from vion.releases import Check, cached_release, fetch_release, version_key
+from vion.releases import Check, cached_release, download_release, fetch_release, version_key
 from vion.version import DMG_NAME, MACOS_VERSION, RELEASES_URL, VERSION
 
 
@@ -99,3 +102,36 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual(self.fetch(offline), Check("network_error"))
         self.assertEqual(self.fetch(lambda _: httpx.Response(200, content=b"<html>")) , Check("invalid"))
         self.assertEqual(self.fetch(lambda _: httpx.Response(200, json=payload("v0.3.0-beta"))), Check("invalid"))
+
+
+class DownloadTests(unittest.TestCase):
+    def setUp(self):
+        self.data = b"verified disk image fixture"
+        item = asset("v999.0.0")
+        item.update(digest="sha256:" + sha256(self.data).hexdigest(), size=len(self.data))
+        self.release = fetch_release(transport=httpx.MockTransport(lambda _: httpx.Response(
+            200, json=payload("v999.0.0", assets=[item])))).release
+
+    def test_verified_redirect_and_no_overwrite(self):
+        def handler(request):
+            if request.url.host == "github.com":
+                return httpx.Response(302, headers={"Location": "https://release-assets.githubusercontent.com/file?signature=x"})
+            return httpx.Response(200, content=self.data)
+        with TemporaryDirectory() as root:
+            output = Path(root) / "VION.dmg"
+            download_release(self.release, output, transport=httpx.MockTransport(handler))
+            self.assertEqual(output.read_bytes(), self.data)
+            with self.assertRaises(ValueError):
+                download_release(self.release, output, transport=httpx.MockTransport(handler))
+            self.assertEqual(list(Path(root).iterdir()), [output])
+
+    def test_rejects_mismatch_and_untrusted_redirect(self):
+        for response in (
+            httpx.Response(200, content=b"x" * len(self.data)),
+            httpx.Response(302, headers={"Location": "https://github.com.example.org/file"}),
+        ):
+            with TemporaryDirectory() as root:
+                output = Path(root) / "VION.dmg"
+                with self.assertRaises(ValueError):
+                    download_release(self.release, output, transport=httpx.MockTransport(lambda _: response))
+                self.assertEqual(list(Path(root).iterdir()), [])
