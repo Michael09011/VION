@@ -40,6 +40,9 @@ jobs:
         env:
           PYTHONPATH: src
         run: python -m unittest discover -s tests -v
+      - name: Install Qt offscreen system libraries
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1
+
       - name: Check live settings with a fixture engine
         env:
           PYTHONPATH: src

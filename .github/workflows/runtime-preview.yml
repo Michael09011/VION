@@ -32,7 +32,7 @@ jobs:
           brew install mpv ffmpeg
           python -m venv .venv
           .venv/bin/python -m pip install -r requirements-build.txt
-          echo "VION_LIBMPV=$(brew --prefix mpv)/lib/libmpv.dylib" >> "$GITHUB_ENV"
+          echo "VION_LIBMPV=$(brew --prefix mpv)/lib/libmpv.2.dylib" >> "$GITHUB_ENV"
       - name: Run tests and package isolated preview
         env:
           PYTHONPATH: src
@@ -40,6 +40,13 @@ jobs:
           .venv/bin/python -m unittest discover -s tests
           QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke-runtime-settings.py
           bash scripts/build-runtime-preview.sh
+      - name: Probe verified preview with synthetic HEVC
+        run: |
+          media="$RUNNER_TEMP/synthetic-hevc.mp4"
+          ffmpeg -v error -f lavfi -i testsrc2=size=640x360:rate=25 -t 12 -c:v libx265 -pix_fmt yuv420p "$media"
+          launcher=outputs/runtime-preview/VIONRuntimePreview.app/Contents/MacOS/VIONRuntimePreview
+          "$launcher" --probe --decoder no --timeout 15 "$media" | tee "$RUNNER_TEMP/software-probe.json"
+          python -c 'import json, pathlib, sys; rows=[json.loads(s) for s in pathlib.Path(sys.argv[1]).read_text().splitlines() if s.startswith("{")]; assert len(rows)==1 and rows[0].get("result")=="video_output" and rows[0].get("hwdec")=="no", rows' "$RUNNER_TEMP/software-probe.json"
       - name: Upload preview installer and checksum
         uses: actions/upload-artifact@v4
         with:
@@ -48,10 +55,3 @@ jobs:
             outputs/runtime-preview/*.dmg
             outputs/runtime-preview/*.sha256
           if-no-files-found: error
-      - name: Probe verified preview with synthetic HEVC
-        run: |
-          media="$RUNNER_TEMP/synthetic-hevc.mp4"
-          ffmpeg -v error -f lavfi -i testsrc2=size=640x360:rate=25 -t 12 -c:v libx265 -pix_fmt yuv420p "$media"
-          launcher=outputs/runtime-preview/VIONRuntimePreview.app/Contents/MacOS/VIONRuntimePreview
-          "$launcher" --probe --decoder no --timeout 15 "$media" | tee "$RUNNER_TEMP/software-probe.json"
-          python -c 'import json, pathlib, sys; rows=[json.loads(s) for s in pathlib.Path(sys.argv[1]).read_text().splitlines() if s.startswith("{")]; assert len(rows)==1 and rows[0].get("result")=="video_output" and rows[0].get("hwdec")=="no", rows' "$RUNNER_TEMP/software-probe.json"
