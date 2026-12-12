@@ -61,6 +61,7 @@ def main():
         assert window.video is video
         assert window.setting("decoder", "no")
         assert window.engine.decoder == "no" and window.settings.value("decoder") == "no"
+        window.playback_started = True
         window.state = {"hwdec": "no"}
         window.decoder_button.click()
         assert window.engine.decoder == "videotoolbox-copy"
