@@ -77,6 +77,7 @@ class Window(QMainWindow):
             "channel": name, "media_opened": False, "video_output": False, "buffering": False,
         }
         self.playback_started = False
+        self.video.last_frame_at = None
         self.status.setText(f"{name} · Connecting")
         if self.engine.hardware_only and sys.platform != "darwin":
             message = "VideoToolbox decoding requires macOS"
@@ -102,9 +103,11 @@ class Window(QMainWindow):
         self.state["buffering"] |= buffering
         self.state["media_opened"] |= "file_loaded" in events
         self.playback_started |= "playback_restart" in events
-        for diagnostic in ("software_fallback", "hardware_decode_error", "http_status", "network_error"):
+        for diagnostic in ("software_fallback", "hardware_decode_error", "http_status", "network_error", "retry_after_seconds"):
             if diagnostic in events:
                 self.state[diagnostic] = events[diagnostic]
+        if "retry_after_seconds" in events:
+            self.retry_after_until = time.monotonic() + events["retry_after_seconds"]
         if "error" in events:
             self.state["engine_error"] = events["error"]
         hardware = prop("hwdec-current") if self.playback_started else None

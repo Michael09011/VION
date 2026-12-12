@@ -69,3 +69,10 @@ PYTHONPATH=src .venv/bin/python -m vion.app --probe --limit 4 --playlist /path/t
 - [ARM64 빌드 가이드](docs/build-macos.md)
 - [0.2.2 업데이트 검증](docs/update-validation-0.2.2.md) 
 - [변경 이력](CHANGELOG.md) · [개발 진행 기록](PROGRESS.md) · [서드파티 라이선스](THIRD_PARTY_NOTICES.md)
+
+For the runtime-controls preview, the decoder badge switches the current channel between
+software and hardware-preferred decoding without changing the default. Settings apply
+in place. Stalled video is based on frame delivery, not black pixels; live reconnects
+are bounded and HTTP 429 receives a cooldown. Build the separate, isolated macOS test
+installation with `bash scripts/build-runtime-preview.sh`; the preview uses neither the
+production bundle identifier nor its library.

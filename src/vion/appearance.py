@@ -25,9 +25,11 @@ QLabel#title { font-size: 24px; font-weight: 650; }
 QLabel#eyebrow { color: @muted; font-size: 11px; font-weight: 600; }
 QLabel#status, QLabel#channelCount, QLabel#secondary { color: @muted; }
 QLabel#stateError { color: #e08787; }
-QLabel#badge, QLabel#liveBadge { color: @accent; background: @control; border-radius: 4px;
+QLabel#badge, QLabel#liveBadge, QPushButton#decoderBadge { color: @accent; background: @control; border-radius: 4px;
     font-size: 10px; font-weight: 700; padding: 4px 6px; }
 QLabel#liveBadge { color: #e18f91; }
+QPushButton#decoderBadge:hover { background: @hover; }
+QPushButton#decoderBadge:focus { border: 1px solid @accent; }
 QPushButton, QComboBox, QLineEdit, QDateEdit { background: @control; border: 1px solid transparent;
     border-radius: 7px; padding: 6px 9px; }
 QPushButton:hover, QComboBox:hover { background: @hover; }
