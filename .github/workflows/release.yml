@@ -1,0 +1,116 @@
+name: Release macOS ARM64
+
+# Push a tag that matches VERSION in src/vion/version.py (for example v0.3.1):
+#   git tag v0.3.1 && git push origin v0.3.1
+# The workflow verifies the release, uploads the DMG and its SHA-256 to a DRAFT
+# GitHub Release, and stops there. Publishing stays a manual step.
+#
+# workflow_dispatch runs the same build and verification without touching any
+# release, which is useful for checking the pipeline or re-running a build.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and verify ARM64 DMG
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Confirm Apple Silicon runner
+        run: |
+          uname -srm
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+
+      - name: Install mpv and ffmpeg
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+          brew install mpv ffmpeg
+          mpv --version | head -n 2
+          ffmpeg -version | head -n 1
+          libmpv="$(brew --prefix mpv)/lib/libmpv.dylib"
+          if [ ! -f "$libmpv" ]; then
+            echo "::error::No libmpv dylib found under $(brew --prefix mpv)/lib"
+            exit 1
+          fi
+          echo "Using libmpv: $libmpv"
+          echo "VION_LIBMPV=$libmpv" >> "$GITHUB_ENV"
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-build.txt
+
+      - name: Create .venv with requirements-build.txt
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -r requirements-build.txt
+          echo "VION_PYTHON=$PWD/.venv/bin/python" >> "$GITHUB_ENV"
+
+      - name: Check tag against vion.version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(PYTHONPATH=src .venv/bin/python -c 'from vion.version import VERSION; print(VERSION)')
+          if [ "v$version" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match VERSION=${version} in src/vion/version.py. Update the version file or tag the matching commit."
+            exit 1
+          fi
+
+      - name: Verify release (unit tests, DMG build, audit, decoder probes)
+        run: bash scripts/verify-release-macos.sh
+
+      - name: Upload DMG and checksum as build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vion-arm64-dmg
+          path: |
+            outputs/*.dmg
+            outputs/*.dmg.sha256
+          if-no-files-found: error
+
+  draft-release:
+    name: Create draft GitHub Release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: vion-arm64-dmg
+          path: outputs
+
+      - name: Create draft release with DMG and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          (cd outputs && sha256sum -c -- *.dmg.sha256)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::A release already exists for $tag. No assets were changed."
+            exit 1
+          fi
+          gh release create --verify-tag --draft --title "VION ${tag#v}" --generate-notes \
+            -- "$tag" outputs/*.dmg outputs/*.dmg.sha256
