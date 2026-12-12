@@ -1,9 +1,8 @@
 name: Release macOS ARM64
 
-# Push a tag that matches VERSION in src/vion/version.py (for example v0.3.1):
-#   git tag v0.3.1 && git push origin v0.3.1
-# The workflow verifies the release, uploads the DMG and its SHA-256 to a DRAFT
-# GitHub Release, and stops there. Publishing stays a manual step.
+# Push a new v* tag on a commit already in main. The tag must match
+# VERSION in src/vion/version.py. After verification, the workflow publishes
+# the DMG and SHA-256 as a public GitHub Release, without overwriting releases.
 #
 # workflow_dispatch runs the same build and verification without touching any
 # release, which is useful for checking the pipeline or re-running a build.
@@ -30,6 +29,16 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Require a tag on main history
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: |
+          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo '::error::Release tag must point to a commit on main.'
+            exit 1
+          fi
 
       - name: Confirm Apple Silicon runner
         run: |
@@ -86,8 +95,8 @@ jobs:
             outputs/*.dmg.sha256
           if-no-files-found: error
 
-  draft-release:
-    name: Create draft GitHub Release
+  publish-release:
+    name: Publish GitHub Release
     needs: build
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -101,7 +110,7 @@ jobs:
           name: vion-arm64-dmg
           path: outputs
 
-      - name: Create draft release with DMG and checksum
+      - name: Publish release with DMG and checksum
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -112,5 +121,5 @@ jobs:
             echo "::error::A release already exists for $tag. No assets were changed."
             exit 1
           fi
-          gh release create --verify-tag --draft --title "VION ${tag#v}" --generate-notes \
+          gh release create --verify-tag --title "VION ${tag#v}" --generate-notes \
             -- "$tag" outputs/*.dmg outputs/*.dmg.sha256
