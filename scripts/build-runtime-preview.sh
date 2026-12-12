@@ -17,7 +17,7 @@ p = Path("src/vion/version.py")
 s = p.read_text()
 s = re.sub(r'^APP_NAME = "[^"]+"$', 'APP_NAME = "VIONRuntimePreview"', s, flags=re.M)
 s = re.sub(r'^BUNDLE_IDENTIFIER = "[^"]+"$', 'BUNDLE_IDENTIFIER = "com.vion.player.runtimepreview"', s, flags=re.M)
-s = re.sub(r'^(VERSION = "[^"]+)("$)', r'\1-runtime-preview.1\2', s, flags=re.M)
+s = re.sub(r'^(VERSION = "[^"]+)("$)', r'\1-runtime-preview.2\2', s, flags=re.M)
 p.write_text(s)
 p = Path("src/vion/userdata.py")
 s = p.read_text().replace('return support / "VION" / "VION" / DEFAULT_FILENAME',

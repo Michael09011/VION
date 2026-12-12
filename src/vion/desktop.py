@@ -1102,8 +1102,17 @@ class Desktop(Window):
 
     def toggle_decoder(self):
         if self.state:
-            actual = self.state.get("hwdec") or self.engine.property("hwdec-current")
-            self.set_decoder(quick_decoder_mode(actual, self.engine.decoder), persist=False)
+            running = self.playback_started and not self.state.get("engine_error")
+            actual = (self.state.get("hwdec") or self.engine.property("hwdec-current")) if running else None
+            mode = quick_decoder_mode(actual, self.engine.decoder)
+            restart = bool(
+                (self.state.get("engine_error") or self.state.get("video_stalled"))
+                and getattr(self, "target", None) and not self.state.get("http_status")
+                and not self.rerun.isActive() and self.engine.property("pause") != "yes"
+            )
+            if self.set_decoder(mode, persist=False) and restart:
+                name, url, identifier, live, source, headers = self.target
+                self.start(name, url, identifier, live=live, retry=True, source=source, headers=headers)
 
     def display_state(self, buffering):
         if self.rerun.isActive():
@@ -1112,6 +1121,8 @@ class Desktop(Window):
             text = self.t(key).format(seconds=seconds)
         elif self.state.get("engine_error"):
             text = self.t("Playback stopped. Open Diagnostics for details.")
+            if http_status := self.state.get("http_status"):
+                text = f"HTTP {http_status} · {text}"
         elif self.state.get("video_stalled"):
             text = self.t("Video stalled. Open Diagnostics for details.")
         elif buffering:
@@ -1183,7 +1194,7 @@ class Desktop(Window):
         codec = "HEVC" if "HEVC" in video else "AVC" if "H.264" in video else ""
         width = int(state.get("width") or 0)
         resolution = f"{width}×{height}" if width and height else quality
-        hardware = state.get("hwdec")
+        hardware = state.get("hwdec") if not state.get("engine_error") else None
         decoder = "HW" if hardware and hardware != "no" else "SW" if hardware == "no" else ""
         if decoder == "SW" and state.get("software_fallback"):
             decoder = "HW → SW"
@@ -1196,7 +1207,9 @@ class Desktop(Window):
         if hardware:
             hint += " · " + hardware
         self.decoder_button.setToolTip(hint)
-        decoder_label = decoder or ("HW/SW" if self.state else "")
+        selected_badge = {"videotoolbox-copy": "AUTO", "videotoolbox": "AUTO",
+                          "hardware-only": "HW", "no": "SW"}.get(mode, "HW/SW")
+        decoder_label = decoder or (selected_badge if self.state else "")
         for badge, value in zip(self.badges, (self.t("LIVE") if live else "", resolution, codec, decoder_label)):
             if badge.text() != value:
                 badge.setText(value)

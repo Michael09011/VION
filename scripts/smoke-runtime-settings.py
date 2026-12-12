@@ -65,6 +65,21 @@ def main():
         window.decoder_button.click()
         assert window.engine.decoder == "videotoolbox-copy"
         assert window.settings.value("decoder") == "no"
+        calls = []
+        window.start = lambda *args, **kwargs: calls.append((args, kwargs))
+        window.target = ("fixture", "http://fixture.invalid/stream", None, True, None, {})
+        window.state = {"engine_error": "loading failed", "http_status": 404}
+        window.update_badges()
+        assert window.decoder_button.text() == "AUTO"
+        window.decoder_button.click()
+        assert window.decoder_button.text() == "SW"
+        assert not calls
+        window.display_state(False)
+        assert window.status.text().startswith("HTTP 404")
+        window.state = {"engine_error": "decoder failed"}
+        window.decoder_button.click()
+        assert window.decoder_button.text() == "AUTO"
+        assert len(calls) == 1 and calls[0][1]["retry"]
         window.rerun.start(1_000)
         assert window.setting("reconnect", "Off")
         assert not window.rerun.isActive()
