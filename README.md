@@ -40,7 +40,7 @@ VION은 Apple Silicon Mac을 위한 네이티브 IPTV 플레이어입니다. Qt 
 
 ## 업데이트와 데이터
 
-**설정 → VION 정보 및 업데이트**에서 새 버전과 릴리스 노트를 확인하고, 해당 ARM64 설치 파일을 열 수 있습니다. 자동 확인 주기는 24시간이며 설정에서 끌 수 있습니다. 사전 릴리스는 옵션을 켰을 때 포함됩니다.
+**설정 → VION 정보 및 업데이트**에서 새 버전과 릴리스 노트를 확인하고, 공식 ARM64 DMG를 앱에서 다운로드할 수 있습니다. 다운로드 파일은 GitHub가 제공한 SHA-256으로 검증한 뒤 열 수 있으며, 앱의 **업데이트 설치** 버튼을 누르면 확인 후 앱을 종료·교체하고 이전 앱을 복구용으로 남깁니다. 설치 경로나 권한이 맞지 않으면 DMG로 직접 설치할 수 있습니다. 자동 확인 주기는 24시간이며 설정에서 끌 수 있습니다. 사전 릴리스는 옵션을 켰을 때 포함됩니다.
 
 플레이리스트, 즐겨찾기, 시청 기록, EPG 및 설정은 `~/Library/Application Support/VION/VION/library.sqlite3`에 저장됩니다. 앱을 교체해도 같은 경로를 사용합니다. VION은 이전 환경설정을 처음 한 번만 가져옵니다.
 
@@ -69,3 +69,10 @@ PYTHONPATH=src .venv/bin/python -m vion.app --probe --limit 4 --playlist /path/t
 - [ARM64 빌드 가이드](docs/build-macos.md)
 - [0.2.2 업데이트 검증](docs/update-validation-0.2.2.md) 
 - [변경 이력](CHANGELOG.md) · [개발 진행 기록](PROGRESS.md) · [서드파티 라이선스](THIRD_PARTY_NOTICES.md)
+
+For the runtime-controls preview, the decoder badge switches the current channel between
+software and hardware-preferred decoding without changing the default. Settings apply
+in place. Stalled video is based on frame delivery, not black pixels; live reconnects
+are bounded and HTTP 429 receives a cooldown. Build the separate, isolated macOS test
+installation with `bash scripts/build-runtime-preview.sh`; the preview uses neither the
+production bundle identifier nor its library.

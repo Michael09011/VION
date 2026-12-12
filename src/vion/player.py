@@ -1,4 +1,5 @@
 import ctypes as C
+import time
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
@@ -15,6 +16,7 @@ class Video(QOpenGLWidget):
         super().__init__()
         self.engine = engine
         self.renderer = Pointer()
+        self.last_frame_at = None
         self.repaint_requested.connect(self.update, Qt.ConnectionType.QueuedConnection)
         self.update_callback = Update(lambda _: self.repaint_requested.emit())
 
@@ -43,7 +45,10 @@ class Video(QOpenGLWidget):
             fbo = FBO(self.defaultFramebufferObject(), physical_size.width(), physical_size.height(), 0)
             flip = C.c_int(1)
             params = (Parameter * 3)(Parameter(3, address(fbo)), Parameter(4, address(flip)))
+            updates = self.engine.lib.mpv_render_context_update(self.renderer)
             result = self.engine.lib.mpv_render_context_render(self.renderer, params)
+            if result >= 0 and updates & 1:  # MPV_RENDER_UPDATE_FRAME
+                self.last_frame_at = time.monotonic()
             if result < 0:
                 self.failed.emit(self.engine.lib.mpv_error_string(result).decode())
 
@@ -54,4 +59,5 @@ class Video(QOpenGLWidget):
             lib.mpv_render_context_set_update_callback(self.renderer, Update(), None)
             lib.mpv_render_context_free(self.renderer)
             self.renderer = Pointer()
+            self.last_frame_at = None
             self.doneCurrent()

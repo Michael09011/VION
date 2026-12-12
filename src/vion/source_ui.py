@@ -36,7 +36,7 @@ class PlaylistPage(QStackedWidget):
         self.identifier = None
         self.suggested = ""
         self.overview, layout = self.page()
-        layout.addWidget(window.label(window.t("Playlist management"), "title"))
+        layout.addWidget(window.translated_label("Playlist management", "title"))
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels([window.t(label) for label in (
             "Name", "Type", "Source address", "Channels", "Last refreshed", "Status",
@@ -88,7 +88,7 @@ class PlaylistPage(QStackedWidget):
         for label, value in (("Playlist URL", "remote"), ("Local file", "local"), ("Direct stream", "direct")):
             self.kind.addItem(window.t(label), value)
         form.addRow(window.t("Source"), self.kind)
-        path_row = QWidget()
+        path_row = self.path_row = QWidget()
         path_layout = QHBoxLayout(path_row)
         path_layout.setContentsMargins(0, 0, 0, 0)
         self.location = QLineEdit()
@@ -109,6 +109,7 @@ class PlaylistPage(QStackedWidget):
             self.header_fields[label] = editor
             advanced_form.addRow(label, editor)
         advanced = QPushButton(window.t("Advanced playback HTTP headers"), checkable=True)
+        advanced.setProperty("i18n_text", "Advanced playback HTTP headers")
         advanced.toggled.connect(self.advanced.setVisible)
         layout.addWidget(advanced)
         layout.addWidget(self.advanced)
@@ -126,6 +127,25 @@ class PlaylistPage(QStackedWidget):
         self.addWidget(self.editor)
         self.kind.currentIndexChanged.connect(self.kind_changed)
         self.location.textChanged.connect(self.suggest)
+
+    def retranslate(self):
+        tr = self.window.t
+        self.table.setHorizontalHeaderLabels([tr(label) for label in (
+            "Name", "Type", "Source address", "Channels", "Last refreshed", "Status",
+        )])
+        for field, key in (
+            (self.name, "Name"), (self.kind, "Source"),
+            (self.path_row, "Source address"), (self.format, "Type"),
+        ):
+            self.form.labelForField(field).setText(tr(key))
+        for combo, labels in (
+            (self.kind, ("Playlist URL", "Local file", "Direct stream")),
+            (self.format, ("Automatic", "JSON", "M3U")),
+        ):
+            for index, key in enumerate(labels):
+                combo.setItemText(index, tr(key))
+        self.editor_title.setText(tr("Edit playlist" if self.identifier is not None else "Add playlist"))
+        self.kind_changed()
 
     def page(self):
         widget = QWidget()

@@ -5,6 +5,7 @@ from datetime import datetime
 from dataclasses import dataclass, replace
 import unicodedata
 import time
+from math import ceil
 
 from PySide6.QtCore import QUrl, QEvent, QLibraryInfo, QObject, QRunnable, QSettings, QSize, QStandardPaths, QThreadPool, QTimer, QTranslator, Qt, Signal
 from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from .about import AboutMenu
 from .app import Window
+from .playback_health import FrameWatch, RETRY_STATUSES, quick_decoder_mode, retry_delay
 from .appearance import BRAND_PATH, FAVORITE_ROLE, PROGRAMME_ROLE, PLAYING_ROLE, ChannelDelegate, apply_palette
 from .epg import Guide
 from .backup import backup_folder, export_backup, read_backup, remove_playlist, restore
@@ -98,6 +100,9 @@ class Desktop(Window):
         if decoder not in DECODERS:
             decoder = "videotoolbox-copy"
         self.decoder = decoder
+        self.frame_watch = FrameWatch()
+        self.retry_after_until = None
+        self.retry_due = None
         self.initial_items = items
         self.guide = Guide(self.library)
         self.current = None
@@ -134,10 +139,7 @@ class Desktop(Window):
         old.deleteLater()
 
         self.qt_translator = QTranslator(self)
-        if self.language in {"ko", "ja"} and self.qt_translator.load(
-            f"qtbase_{self.language}", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
-        ):
-            QApplication.instance().installTranslator(self.qt_translator)
+        self.install_translator()
         self.build_workspace()
         self.volume(self.volume_slider.value())
         self.select("Home")
@@ -202,6 +204,7 @@ class Desktop(Window):
     def action(self, label, glyph, handler, *, kind="quiet", text=True):
         button = self.button(label if text else "", handler)
         button.setObjectName(kind)
+        button.setProperty("i18n_hint", label)
         button.setAccessibleName(self.t(label))
         button.setToolTip(self.t(label))
         button.setIconSize(QSize(18, 18))
@@ -237,7 +240,7 @@ class Desktop(Window):
             nav.addWidget(button)
         nav.addSpacing(7)
         heading = QHBoxLayout()
-        self.playlist_heading = self.label(self.t("Playlists"), "eyebrow")
+        self.playlist_heading = self.translated_label("Playlists", "eyebrow")
         heading.addWidget(self.playlist_heading, 1)
         heading.addWidget(self.action("Add playlist", "add", self.add_playlist, text=False))
         nav.addLayout(heading)
@@ -278,7 +281,11 @@ class Desktop(Window):
         self.title.setMinimumWidth(0)
         self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         header.addWidget(title_group, 1)
-        self.badges = [self.label(name="liveBadge")] + [self.label(name="badge") for _ in range(3)]
+        self.decoder_button = self.button("", self.toggle_decoder)
+        self.decoder_button.setObjectName("decoderBadge")
+        self.decoder_button.setAccessibleName(self.t("Toggle hardware/software decoder"))
+        self.badges = [self.label(name="liveBadge"), self.label(name="badge"),
+                       self.label(name="badge"), self.decoder_button]
         for badge in self.badges:
             badge.hide()
             header.addWidget(badge)
@@ -297,7 +304,7 @@ class Desktop(Window):
         mark.setPixmap(QIcon(str(BRAND_PATH)).pixmap(QSize(62, 62), self.devicePixelRatioF()))
         empty.addWidget(mark, 0, Qt.AlignmentFlag.AlignHCenter)
         empty.addWidget(self.label("Watch beyond.", "panelTitle"), 0, Qt.AlignmentFlag.AlignHCenter)
-        message = self.label(self.t("Choose a channel or add an IPTV source."), "secondary")
+        message = self.translated_label("Choose a channel or add an IPTV source.", "secondary")
         message.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         message.setWordWrap(True)
         empty.addWidget(message, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -324,13 +331,15 @@ class Desktop(Window):
             button = self.action(label, glyph, handler, kind="primary" if glyph == "pause" else "transport", text=False)
             controls.addWidget(button)
         self.volume_slider = QSlider(Qt.Orientation.Horizontal, minimum=0, maximum=100)
+        self.volume_slider.setProperty("i18n_accessibility", "Volume")
         self.volume_slider.setAccessibleName(self.t("Volume"))
         self.volume_slider.setFixedWidth(73)
         self.volume_slider.setValue(self.settings.value("volume", 80, type=int))
         self.volume_slider.valueChanged.connect(self.volume)
         controls.addWidget(self.volume_slider)
         controls.addStretch()
-        playback_menu = QPushButton(self.t("Playback"))
+        playback_menu = self.playback_button = QPushButton(self.t("Playback"))
+        playback_menu.setProperty("i18n_text", "Playback")
         playback_menu.setObjectName("quiet")
         playback_menu.setMenu(self.playback_menu(playback_menu))
         controls.addWidget(playback_menu)
@@ -366,6 +375,7 @@ class Desktop(Window):
         toolbar.addWidget(self.browser_heading, 1)
         listing.addLayout(toolbar)
         self.search = QLineEdit(placeholderText=self.t("Search channels"))
+        self.search.setProperty("i18n_placeholder", "Search channels")
         self.search.setObjectName("channelSearch")
         self.search.setClearButtonEnabled(True)
         self.search_action = self.search.addAction(QIcon(), QLineEdit.ActionPosition.LeadingPosition)
@@ -373,8 +383,9 @@ class Desktop(Window):
         listing.addWidget(self.search)
         filters = QHBoxLayout()
         self.category, self.country = QComboBox(), QComboBox()
-        self.category.setAccessibleName(self.t("All categories"))
-        self.country.setAccessibleName(self.t("All countries"))
+        for combo, key in ((self.category, "All categories"), (self.country, "All countries")):
+            combo.setProperty("i18n_accessibility", key)
+            combo.setAccessibleName(self.t(key))
         for combo in (self.category, self.country):
             combo.setMinimumWidth(0)
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -528,8 +539,48 @@ class Desktop(Window):
 
     def button(self, label, action):
         button = QPushButton(self.t(label))
+        if label:
+            button.setProperty("i18n_text", label)
         button.clicked.connect(lambda: action())
         return button
+
+    def translated_label(self, key, name=""):
+        label = self.label(self.t(key), name)
+        label.setProperty("i18n_text", key)
+        return label
+
+    def install_translator(self):
+        app = QApplication.instance()
+        app.removeTranslator(self.qt_translator)
+        if self.language in {"ko", "ja"} and self.qt_translator.load(
+            f"qtbase_{self.language}", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+        ):
+            app.installTranslator(self.qt_translator)
+
+    def apply_language(self, language):
+        if language == self.language or language not in {"en", "ko", "ja"}:
+            return
+        self.language = language
+        self.install_translator()
+        for obj in self.findChildren(QObject):
+            if key := obj.property("i18n_text"):
+                obj.setText(self.t(key))
+            if key := obj.property("i18n_hint"):
+                obj.setToolTip(self.t(key))
+                obj.setAccessibleName(self.t(key))
+            if key := obj.property("i18n_accessibility"):
+                obj.setAccessibleName(self.t(key))
+            if key := obj.property("i18n_placeholder"):
+                obj.setPlaceholderText(self.t(key))
+        self.decoder_button.setAccessibleName(self.t("Toggle hardware/software decoder"))
+        if self.state is None:
+            self.title.setText(self.t("Home"))
+        self.playlist_page.retranslate()
+        self.sync_rail()
+        self.reload()
+        self.update_programme()
+        if self.state is not None:
+            self.display_state(self.engine.property("paused-for-cache") == "yes")
 
     def apply_theme(self):
         theme = self.settings.value("theme", "Dark")
@@ -766,9 +817,13 @@ class Desktop(Window):
         if not self.video.renderer:
             self.status.setText(self.t("Video renderer unavailable"))
             return
-        self.rerun.stop()
+        self.cancel_reconnect()
+        self.frame_watch = FrameWatch()
+        self.retry_after_until = None
         if not retry:
             self.retries = 0
+            if self.engine.decoder != self.decoder:
+                self.set_decoder(self.decoder, persist=False)
         self.current, self.recorded = identifier, False
         self.playing_source = source
         self.target = name, url, identifier, live, source, headers or {}
@@ -804,7 +859,8 @@ class Desktop(Window):
             self.engine.command("cycle", "pause")
 
     def stop(self):
-        self.rerun.stop()
+        self.cancel_reconnect()
+        self.frame_watch = FrameWatch()
         self.state = None
         self.engine.command("stop")
         self.status.setText(self.t("Stopped"))
@@ -940,11 +996,18 @@ class Desktop(Window):
 
     def playback_menu(self, parent):
         menu = self.playback_popup = QMenu(parent)
+        def translated_action(parent_menu, label, handler):
+            action = parent_menu.addAction(self.t(label), handler)
+            action.setProperty("i18n_text", label)
+            return action
+
         aspect = self.aspect_menu = menu.addMenu(self.t("Aspect ratio"))
+        aspect.menuAction().setProperty("i18n_text", "Aspect ratio")
         for label, value in (("Original", "no"), ("16:9", "16:9"), ("4:3", "4:3")):
-            aspect.addAction(self.t(label), lambda mode=value: self.set_channel_playback("aspect", mode))
+            translated_action(aspect, label, lambda mode=value: self.set_channel_playback("aspect", mode))
         for label, kind, key in (("Video track", "video", "vid"), ("Audio track", "audio", "aid"), ("Subtitle track", "sub", "sid")):
             tracks = menu.addMenu(self.t(label))
+            tracks.menuAction().setProperty("i18n_text", label)
             tracks.aboutToShow.connect(lambda sub=tracks, media=kind, option=key: self.fill_tracks(sub, media, option))
         favorite = menu.addAction(self.t("Add to favorites"), lambda: self.toggle_channel_favorite(self.current))
 
@@ -954,8 +1017,8 @@ class Desktop(Window):
             favorite.setText(self.t("Remove from favorites" if entry and entry.favorite else "Add to favorites"))
 
         menu.aboutToShow.connect(update_favorite_action)
-        self.always_on_top_action = menu.addAction(self.t("Toggle always on top"), self.toggle_top)
-        self.mini_player_action = menu.addAction(self.t("Mini player"), self.mini_player)
+        self.always_on_top_action = translated_action(menu, "Toggle always on top", self.toggle_top)
+        self.mini_player_action = translated_action(menu, "Mini player", self.mini_player)
         return menu
 
     def fill_tracks(self, menu, kind, option):
@@ -1012,37 +1075,112 @@ class Desktop(Window):
             else:
                 self.showNormal()
 
+    def cancel_reconnect(self):
+        self.rerun.stop()
+        self.retry_due = None
+
+    def set_decoder(self, decoder, *, persist):
+        if decoder not in DECODERS:
+            return False
+        try:
+            self.engine.switch_decoder(decoder)
+        except RuntimeError:
+            self.status.setText(self.t("The decoder could not be changed."))
+            return False
+        if persist:
+            self.decoder = decoder
+            self.settings.setValue("decoder", decoder)
+        self.frame_watch = FrameWatch()
+        if self.state:
+            self.state.pop("hwdec", None)
+            self.state.pop("software_fallback", None)
+            self.state.pop("hardware_decode_error", None)
+            self.state["decoder_mode"] = decoder
+            self.state["video_stalled"] = False
+        self.update_badges()
+        return True
+
+    def toggle_decoder(self):
+        if self.state:
+            running = self.playback_started and not self.state.get("engine_error")
+            actual = (self.state.get("hwdec") or self.engine.property("hwdec-current")) if running else None
+            mode = quick_decoder_mode(actual, self.engine.decoder)
+            restart = bool(
+                (self.state.get("engine_error") or self.state.get("video_stalled"))
+                and getattr(self, "target", None) and not self.state.get("http_status")
+                and not self.rerun.isActive() and self.engine.property("pause") != "yes"
+            )
+            if self.set_decoder(mode, persist=False) and restart:
+                name, url, identifier, live, source, headers = self.target
+                self.start(name, url, identifier, live=live, retry=True, source=source, headers=headers)
+
     def display_state(self, buffering):
-        if self.state.get("engine_error"):
-            label = "Playback could not start. Open Diagnostics for details."
+        if self.rerun.isActive():
+            seconds = max(1, ceil(self.rerun.remainingTime() / 1000))
+            key = "Server rate limit · retry in {seconds}s" if self.state.get("http_status") == 429 else "Reconnecting in {seconds}s"
+            text = self.t(key).format(seconds=seconds)
+        elif self.state.get("engine_error"):
+            text = self.t("Playback stopped. Open Diagnostics for details.")
+            if http_status := self.state.get("http_status"):
+                text = f"HTTP {http_status} · {text}"
+        elif self.state.get("video_stalled"):
+            text = self.t("Video stalled. Open Diagnostics for details.")
         elif buffering:
-            label = "Buffering…"
+            text = self.t("Buffering…")
+        elif self.playback_started and self.engine.property("pause") == "yes":
+            text = self.t("Paused")
         else:
-            label = "Playing" if self.playback_started else "Connecting…"
-        text = self.t(label)
+            text = self.t("Playing" if self.playback_started else "Connecting…")
         if self.status.text() != text:
             self.status.setText(text)
         self.update_badges()
 
     def inspect(self):
         super().inspect()
-        if self.state is None:
+        if self.state is None or not hasattr(self, "target"):
             return
+        now = time.monotonic()
+        prop = self.engine.property
+        paused = prop("pause") == "yes"
+        video_selected = prop("vid")
+        expecting_video = bool(self.state["media_opened"] and video_selected not in (None, "", "no"))
+        stalled = self.frame_watch.observe(
+            now, self.video.last_frame_at, expected=expecting_video,
+            observing=self.video.isVisible() and not self.isMinimized() and not paused
+        )
+        self.state["video_stalled"] = stalled
+        rendered = self.video.last_frame_at
+        self.state["video_output"] = bool(rendered is not None and rendered >= self.started and not stalled and expecting_video)
+        self.state["decoder_mode"] = self.engine.decoder
         if self.playback_started and not self.recorded:
             self.recorded = True
-            self.state["startup_seconds"] = round(time.monotonic() - self.started, 3)
+            self.state["startup_seconds"] = round(now - self.started, 3)
             if self.current is not None:
                 self.settings.setValue("last_channel", self.current)
                 self.library.watched(self.current)
                 self.reload()
-        if (
-            self.state.get("engine_error") and self.target[3]
-            and (self.state.get("network_error") == "Network timeout"
-                 or self.state.get("http_status") in {404, 408, 425, 429, 500, 502, 503, 504})
-            and self.settings.value("reconnect", True, type=bool)
-            and self.retries < 3 and not self.rerun.isActive()
-        ):
-            self.rerun.start(1000 * 2 ** self.retries)
+        status = self.state.get("http_status")
+        url = self.target[1]
+        new_problem = bool(
+            stalled or self.state.get("engine_error") and (
+                self.state.get("network_error") == "Network timeout" or status in RETRY_STATUSES
+            )
+        )
+        if not (self.target[3] and is_web_url(url) and not paused and new_problem
+                and self.settings.value("reconnect", True, type=bool)):
+            self.cancel_reconnect()
+        else:
+            delay_header = max(0, self.retry_after_until - now) if self.retry_after_until is not None and status in (429, 503) else None
+            delay = retry_delay(self.retries, status, delay_header)
+            if delay is None:
+                self.cancel_reconnect()
+            elif not self.rerun.isActive():
+                self.retry_due = now + delay
+                self.rerun.start(ceil(delay * 1000))
+            elif self.retry_after_until is not None and self.retry_after_until > self.retry_due and status in (429, 503):
+                self.retry_due = self.retry_after_until
+                self.rerun.start(max(1, ceil((self.retry_due - now) * 1000)))
+        self.display_state(prop("paused-for-cache") == "yes")
 
     def update_badges(self):
         state = self.state or {}
@@ -1056,23 +1194,35 @@ class Desktop(Window):
         codec = "HEVC" if "HEVC" in video else "AVC" if "H.264" in video else ""
         width = int(state.get("width") or 0)
         resolution = f"{width}×{height}" if width and height else quality
-        hardware = state.get("hwdec")
+        hardware = state.get("hwdec") if not state.get("engine_error") else None
         decoder = "HW" if hardware and hardware != "no" else "SW" if hardware == "no" else ""
         if decoder == "SW" and state.get("software_fallback"):
             decoder = "HW → SW"
-        self.badges[-1].setToolTip(hardware or "")
-        for badge, value in zip(self.badges, (self.t("LIVE") if live else "", resolution, codec, decoder)):
+        hint = self.t("Toggle hardware/software decoder")
+        mode = getattr(self.engine, "decoder", None)
+        if mode:
+            preference = {"videotoolbox": "Automatic", "videotoolbox-copy": "Automatic",
+                          "no": "Software only", "hardware-only": "Hardware only"}.get(mode, mode)
+            hint += " · " + self.t(preference)
+        if hardware:
+            hint += " · " + hardware
+        self.decoder_button.setToolTip(hint)
+        selected_badge = {"videotoolbox-copy": "AUTO", "videotoolbox": "AUTO",
+                          "hardware-only": "HW", "no": "SW"}.get(mode, "HW/SW")
+        decoder_label = decoder or (selected_badge if self.state else "")
+        for badge, value in zip(self.badges, (self.t("LIVE") if live else "", resolution, codec, decoder_label)):
             if badge.text() != value:
                 badge.setText(value)
                 badge.setVisible(bool(value))
-        failed = "stateError" if state.get("engine_error") else "status"
+        failed = "stateError" if state.get("engine_error") or state.get("video_stalled") else "status"
         if self.status.objectName() != failed:
             self.status.setObjectName(failed)
             self.status.style().unpolish(self.status)
             self.status.style().polish(self.status)
 
     def reconnect(self):
-        if self.state:
+        self.retry_due = None
+        if self.state and self.settings.value("reconnect", True, type=bool) and self.engine.property("pause") != "yes":
             self.retries += 1
             name, url, identifier, live, source, headers = self.target
             self.start(name, url, identifier, live=live, retry=True, source=source, headers=headers)
@@ -1211,40 +1361,70 @@ class Desktop(Window):
 
     def preferences(self):
         dialog = QDialog(self)
-        dialog.setWindowTitle(self.t("Settings"))
         form = QFormLayout(dialog)
+        binding = []
+        language_labels = {"en": "English", "ko": "한국어", "ja": "日本語"}
+        decoder_labels = {"videotoolbox-copy": "Automatic", "hardware-only": "Hardware only", "no": "Software only"}
         for label, key, options, current in (
-            ("Language (next launch)", "language", ["en", "ko", "ja"], self.language),
+            ("Language", "language", ["en", "ko", "ja"], self.language),
             ("Appearance", "theme", ["Dark", "Light", "System"], self.settings.value("theme", "Dark")),
-            ("Decoder (next launch)", "decoder", ["videotoolbox-copy", "hardware-only", "no"], "videotoolbox-copy" if self.decoder == "videotoolbox" else self.decoder),
+            ("Decoder", "decoder", ["videotoolbox-copy", "hardware-only", "no"], "videotoolbox-copy" if self.decoder == "videotoolbox" else self.decoder),
             ("Auto-refresh EPG", "auto_epg", ["On", "Off"], "On" if self.settings.value("auto_epg", False, type=bool) else "Off"),
             ("Download channel logos", "logos", ["On", "Off"], "On" if self.settings.value("logos", False, type=bool) else "Off"),
             ("Automatic backups", "backup/automatic", ["On", "Off"], "On" if self.settings.value("backup/automatic", True, type=bool) else "Off"),
             ("Reconnect", "reconnect", ["On", "Off"], "On" if self.settings.value("reconnect", True, type=bool) else "Off"),
         ):
             combo = QComboBox()
-            language_labels = {"en": "English", "ko": "한국어", "ja": "日本語"}
-            decoder_labels = {"videotoolbox-copy": "Automatic", "hardware-only": "Hardware only", "no": "Software only"}
-            for value in options:
-                label_text = decoder_labels[value] if key == "decoder" else value
-                combo.addItem(language_labels.get(value, self.t(label_text)), value)
-            if key == "decoder":
-                combo.setToolTip(self.t("Software decoding can increase CPU and battery use."))
+            labels = [decoder_labels.get(v, v) if key == "decoder" else v for v in options]
+            for value, title in zip(options, labels):
+                combo.addItem(language_labels.get(value, self.t(title)), value)
             combo.setCurrentIndex(max(0, combo.findData(current)))
-            combo.currentIndexChanged.connect(lambda index, name=key, widget=combo: self.setting(name, widget.itemData(index)))
             form.addRow(self.t(label), combo)
-        form.addRow(self.t("Data management"), QLabel(str(self.library.path.parent)))
+            binding.append((label, key, combo, options, labels))
+        data = QLabel(str(self.library.path.parent))
+        form.addRow(self.t("Data management"), data)
         form.addRow(self.button("Open data folder", lambda: self.open_data_folder(self.library.path.parent)))
         form.addRow(self.button("Open backup folder", lambda: self.open_data_folder(backup_folder(self.library.path))))
         form.addRow(self.button("About & Updates", lambda: self.about_menu.settings_entry(dialog)))
+
+        def translate_dialog():
+            dialog.setWindowTitle(self.t("Settings"))
+            form.labelForField(data).setText(self.t("Data management"))
+            for label, key, combo, options, labels in binding:
+                form.labelForField(combo).setText(self.t(label))
+                for row, (value, title) in enumerate(zip(options, labels)):
+                    combo.setItemText(row, language_labels.get(value, self.t(title)))
+                if key == "decoder":
+                    combo.setToolTip(self.t("Software decoding can increase CPU and battery use."))
+
+        def apply_change(key, widget, index):
+            if not self.setting(key, widget.itemData(index)):
+                widget.blockSignals(True)
+                widget.setCurrentIndex(max(0, widget.findData(self.decoder)))
+                widget.blockSignals(False)
+            elif key == "language":
+                translate_dialog()
+
+        for _, key, combo, _, _ in binding:
+            combo.currentIndexChanged.connect(lambda i, k=key, w=combo: apply_change(k, w, i))
+        translate_dialog()
         dialog.exec()
 
     def setting(self, key, value):
+        if key == "decoder":
+            return self.set_decoder(value, persist=True)
         self.settings.setValue(key, value == "On" if key in {"reconnect", "auto_epg", "logos", "backup/automatic"} else value)
-        if key == "logos":
+        if key == "language":
+            self.apply_language(value)
+        elif key == "logos":
             self.request_logos()
-        if key == "theme":
+        elif key == "theme":
             self.apply_theme()
+        elif key == "auto_epg" and value == "On":
+            self.refresh_due_guides()
+        elif key == "reconnect" and value == "Off":
+            self.cancel_reconnect()
+        return True
 
     def diagnostics(self):
         dialog = QDialog(self)

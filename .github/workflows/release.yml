@@ -10,6 +10,7 @@ name: Release macOS ARM64
 on:
   push:
     tags: ["v*"]
+    branches: [ui/vion-runtime-controls]
   workflow_dispatch:
 
 permissions:
@@ -17,7 +18,7 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref == 'refs/heads/ui/vion-runtime-controls' }}
 
 jobs:
   build:
@@ -52,7 +53,7 @@ jobs:
           brew install mpv ffmpeg
           mpv --version | head -n 2
           ffmpeg -version | head -n 1
-          libmpv="$(brew --prefix mpv)/lib/libmpv.dylib"
+          libmpv="$(brew --prefix mpv)/lib/libmpv.2.dylib"
           if [ ! -f "$libmpv" ]; then
             echo "::error::No libmpv dylib found under $(brew --prefix mpv)/lib"
             exit 1

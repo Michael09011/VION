@@ -1,9 +1,13 @@
 """Minimal libmpv client and OpenGL Render API binding."""
 import ctypes as C
+import locale
 import os
 import re
 import sys
+import time
 from pathlib import Path
+
+from .playback_health import retry_after_seconds
 
 Pointer = C.c_void_p
 Update = C.CFUNCTYPE(None, Pointer)
@@ -74,6 +78,7 @@ class Engine:
             "create": (Pointer,),
             "initialize": (C.c_int, Pointer),
             "set_option_string": (C.c_int, Pointer, C.c_char_p, C.c_char_p),
+            "set_property_string": (C.c_int, Pointer, C.c_char_p, C.c_char_p),
             "command_node_async": (C.c_int, Pointer, C.c_uint64, C.POINTER(Node)),
             "command_async": (C.c_int, Pointer, C.c_uint64, C.POINTER(C.c_char_p)),
             "get_property_string": (Pointer, Pointer, C.c_char_p),
@@ -85,12 +90,15 @@ class Engine:
             "render_context_create": (C.c_int, C.POINTER(Pointer), Pointer, C.POINTER(Parameter)),
             "render_context_set_update_callback": (None, Pointer, Update, Pointer),
             "render_context_render": (C.c_int, Pointer, C.POINTER(Parameter)),
+            "render_context_update": (C.c_uint64, Pointer),
             "render_context_free": (None, Pointer),
         }
         for name, (result, *args) in signatures.items():
             function = getattr(self.lib, "mpv_" + name)
             function.restype = result
             function.argtypes = args
+        # libmpv requires C numeric formatting even when Qt uses a localized UI.
+        locale.setlocale(locale.LC_NUMERIC, "C")
         self.handle = self.lib.mpv_create()
         if not self.handle:
             raise RuntimeError("libmpv initialization failed")
@@ -103,6 +111,7 @@ class Engine:
             }
             if decoder == "hardware-only":
                 options["hwdec-software-fallback"] = "no"
+            self.decoder = decoder
             self.hardware_only = decoder == "hardware-only"
             for key, value in options.items():
                 self.check(self.lib.mpv_set_option_string(self.handle, key.encode(), value.encode()))
@@ -118,6 +127,32 @@ class Engine:
     def command(self, *args):
         argv = (C.c_char_p * (len(args) + 1))(*(arg.encode() for arg in args))
         self.check(self.lib.mpv_command_async(self.handle, 0, argv))
+
+    def switch_decoder(self, decoder):
+        if decoder not in DECODERS:
+            raise ValueError("Unknown decoder mode")
+        if decoder == self.decoder:
+            return
+        previous = self.decoder
+
+        def apply(mode):
+            only = mode == "hardware-only"
+            for name, value in (
+                ("hwdec-software-fallback", "no" if only else "3"),
+                ("hwdec", "videotoolbox-copy" if only else mode),
+            ):
+                self.check(self.lib.mpv_set_property_string(self.handle, name.encode(), value.encode()))
+
+        try:
+            apply(decoder)
+        except RuntimeError:
+            try:
+                apply(previous)
+            except RuntimeError:
+                pass
+            raise
+        self.decoder = decoder
+        self.hardware_only = decoder == "hardware-only"
 
     def load(self, url, headers, playback=None):
         if not headers and not playback:
@@ -200,7 +235,13 @@ class Engine:
                 break
             if event.id == 2:
                 log = C.cast(event.data, C.POINTER(LogMessage)).contents
-                text = (log.text or b"").lower()
+                raw = log.text or b""
+                text = raw.lower()
+                header = re.search(rb"(?im)^\s*(?:header=)?retry-after:[ \t]*([^\r\n]+)", raw)
+                if header is not None:
+                    delay = retry_after_seconds(header[1].decode(errors="replace"), time.time())
+                    if delay is not None:
+                        yield "retry_after_seconds", delay
                 code = re.search(rb"(?:http (?:error[ :]+|[0-9.]+[ :]+)|status(?: code)?[ :]+|returned error: )([45][0-9][0-9])\b", text)
                 if code:
                     yield "http_status", int(code[1])
