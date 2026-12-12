@@ -61,7 +61,7 @@ VION은 Apple Silicon Mac을 위한 네이티브 IPTV 플레이어입니다. Qt 
 
 ## 라이선스
 
-VION 본체 소스 코드의 라이선스는 현재 저장소에 별도로 선언되어 있지 않습니다. [프로젝트 라이선스 및 배포 안내](LICENSING.md)와 [서드파티 고지](THIRD_PARTY_NOTICES.md)를 구분해 참고하세요.
+VION 본체는 **GNU GPL 버전 3 또는 이후 버전(GPL-3.0-or-later)** 으로 배포됩니다. [LICENSE 전문](LICENSE), [프로젝트 라이선스 및 배포 안내](LICENSING.md), [서드파티 고지](THIRD_PARTY_NOTICES.md)를 참고하세요.
 
 ## 개발 환경
 
