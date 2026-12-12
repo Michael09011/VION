@@ -1,5 +1,6 @@
 """Minimal libmpv client and OpenGL Render API binding."""
 import ctypes as C
+import locale
 import os
 import re
 import sys
@@ -96,6 +97,8 @@ class Engine:
             function = getattr(self.lib, "mpv_" + name)
             function.restype = result
             function.argtypes = args
+        # libmpv requires C numeric formatting even when Qt uses a localized UI.
+        locale.setlocale(locale.LC_NUMERIC, "C")
         self.handle = self.lib.mpv_create()
         if not self.handle:
             raise RuntimeError("libmpv initialization failed")
