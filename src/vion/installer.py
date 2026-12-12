@@ -41,16 +41,19 @@ def running_bundle():
         return None
 
 
-def verify_dmg(release, dmg):
+def verify_dmg(release, dmg, private_copy):
     if release.prerelease or release.comparison <= 0 or not release.verified_download:
         raise ValueError("Not a newer verified stable release")
-    if dmg.is_symlink() or dmg.stat().st_size != release.size:
-        raise ValueError("Unexpected update image")
     digest = sha256()
-    with dmg.open("rb") as stream:
+    size = 0
+    with os.fdopen(os.open(dmg, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream, private_copy.open("xb") as output:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            size += len(chunk)
+            if size > release.size:
+                raise ValueError("Unexpected update image")
             digest.update(chunk)
-    if "sha256:" + digest.hexdigest() != release.digest:
+            output.write(chunk)
+    if size != release.size or "sha256:" + digest.hexdigest() != release.digest:
         raise ValueError("Update image changed after download")
 
 
@@ -58,15 +61,16 @@ def prepare_install(release, dmg, app, *, roots=None):
     """Stage on the destination volume. Keep the original untouched until exit."""
     app = validate_location(app, roots)
     dmg = Path(dmg)
-    verify_dmg(release, dmg)
     stage = Path(mkdtemp(prefix=".vion-update-", dir=app.parent))
     mount = stage / "image"
     mount.mkdir()
     mounted = False
+    private_image = stage / "verified.dmg"
     try:
+        verify_dmg(release, dmg, private_image)
         with os.fdopen(os.open(stage / "install.log", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as log:
             subprocess.run(["/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen",
-                            "-mountpoint", str(mount), str(dmg)], timeout=90, check=True, stdout=log, stderr=log)
+                            "-mountpoint", str(mount), str(private_image)], timeout=90, check=True, stdout=log, stderr=log)
             mounted = True
             source, copy = mount / APP_BUNDLE, stage / APP_BUNDLE
             if app_info(source).get("CFBundleShortVersionString") != release.version:
@@ -77,6 +81,7 @@ def prepare_install(release, dmg, app, *, roots=None):
             subprocess.run(["/usr/bin/hdiutil", "detach", str(mount)], timeout=45, check=True, stdout=log, stderr=log)
             mounted = False
             mount.rmdir()
+            private_image.unlink()
         return stage
     except BaseException:
         if mounted:
