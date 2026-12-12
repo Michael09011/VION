@@ -1,0 +1,59 @@
+name: Publish verified VION 0.3.2
+on:
+  push:
+    branches: [release/publish-v0.3.2]
+    paths: [.github/workflows/publish-vion-0.3.2.yml]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: publish-vion-v0.3.2
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_REPO: Michael09011/VION
+      GH_TOKEN: ${{ github.token }}
+      CANDIDATE: 5dc026b990cc96d2f447120b67ca142ba1b806fc
+      TARGET: f6115207b8c12d60a052b9069ef15bf6cb2006b5
+      RUN: "49012171373"
+      TAG: v0.3.2
+    steps:
+      - name: Verify candidate, download artifact, and publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "$GH_REPO"
+          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$TARGET"
+          test "$(gh api "repos/$GH_REPO/git/commits/$TARGET" --jq .tree.sha)" = "$(gh api "repos/$GH_REPO/git/commits/$CANDIDATE" --jq .tree.sha)"
+          gh run watch "$RUN" --exit-status --interval 15
+          gh api "repos/$GH_REPO/actions/runs/$RUN" |
+            jq -e --arg sha "$CANDIDATE" '.head_sha == $sha and .name == "Release macOS ARM64" and .conclusion == "success"' >/dev/null
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "Release already exists; no changes made"; exit 1; fi
+          if tag_sha="$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha 2>/dev/null)"; then
+            test "$tag_sha" = "$TARGET"
+          fi
+          mkdir outputs
+          gh run download "$RUN" --name vion-arm64-dmg --dir outputs
+          cd outputs
+          DMG="VION-0.3.2-arm64.dmg"
+          test -s "$DMG" && test -s "$DMG.sha256"
+          sha256sum -c "$DMG.sha256"
+          test "$(wc -l < "$DMG.sha256")" -eq 1
+          digest="sha256:$(sha256sum -- "$DMG" | cut -d ' ' -f 1)"
+          checksum_digest="sha256:$(sha256sum -- "$DMG.sha256" | cut -d ' ' -f 1)"
+          cat > notes.md <<'EOF'
+          ## VION 0.3.2 · Apple Silicon
+          - 재생 중 상단 배지에서 하드웨어/소프트웨어 디코더 전환.
+          - 설정 변경 즉시 적용, 프레임 정체 감지, 제한된 자동 재연결 및 HTTP 상태 표시.
+          - **설정 → VION 정보 및 업데이트**에서 공식 DMG를 직접 다운로드하고 SHA-256을 검증합니다. 검증 후 ‘업데이트 설치’를 누르면 앱을 종료하고 교체합니다. 이전 앱은 복구용으로 보존하며, 설치할 수 없는 경우 DMG에서 수동 설치할 수 있습니다.
+          
+          초기 프리뷰에서 실제 방송의 디코더 전환과 재생 복구를 확인했습니다. 이 정식 빌드는 자동화된 설치 이미지·디코더 검증을 통과했습니다.
+          EOF
+          gh release create "$TAG" --target "$TARGET" --title "VION 0.3.2" --notes-file notes.md --draft -- "$DMG" "$DMG.sha256"
+          gh api "repos/$GH_REPO/releases" |
+            jq -e --arg tag "$TAG" --arg target "$TARGET" --arg n "$DMG" --arg d "$digest" --arg cd "$checksum_digest"             'any(.[]; .tag_name == $tag and .draft == true and .target_commitish == $target and (.assets|length)==2 and any(.assets[]; .name == $n and .digest == $d and .state == "uploaded") and any(.assets[]; .name == ($n+".sha256") and .digest == $cd and .state == "uploaded"))' >/dev/null
+          gh release edit "$TAG" --draft=false --latest
+          gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '{url:.html_url,draft:.draft,assets:[.assets[].name]}'
