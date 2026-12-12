@@ -1,13 +1,27 @@
 # Changelog
 
+## 0.3.2 · 2026-12-13 (KST)
+
+- 재생 중 HW/SW 배지로 현재 채널의 디코더 모드를 바꾸고, 영상이 열리지 않은 상태에서는 선택한 모드를 표시합니다.
+- 언어·디코더 설정을 재시작 없이 적용합니다.
+- 영상 프레임 정체 및 일부 일시적 오류에 최대 3회 재연결을 시도합니다. HTTP 429는 대기 시간을 적용하며, 감지한 HTTP 오류를 화면에 표시합니다.
+- 앱에서 공식 ARM64 DMG를 다운로드하고 SHA-256을 확인합니다. 사용자가 설치를 선택하면 기존 앱을 교체하고 이전 앱 복사본을 보존합니다.
+- ARM64 DMG 서명 및 해시, 합성 HEVC HW/SW 재생과 자동 폴백, 별도 복제본을 이용한 앱 교체 및 이전 앱 보존을 검증했습니다.
+
+[릴리스 및 ARM64 DMG](https://github.com/Michael09011/VION/releases/tag/v0.3.2)
+
 ## 0.3.1
+
+[릴리스](https://github.com/Michael09011/VION/releases/tag/v0.3.1)
 
 - 앱 교체 후에도 플레이리스트와 환경설정을 같은 macOS 사용자 프로필에서 유지합니다.
 - 플레이리스트 관리에서 전체 백업, 병합·교체 복원, 플레이리스트 내보내기·가져오기를 지원합니다.
 - 프로필 변경과 플레이리스트 삭제 전에 자동 백업을 만들고 최근 5개를 보존합니다.
 - 플레이리스트 즐겨찾기와 채널별 화면 비율 및 트랙 선택을 저장합니다.
 
-## 0.3.0 (development)
+## 0.3.0
+
+아래는 개발 단계 기록입니다. [macOS ARM64 릴리스](https://github.com/Michael09011/VION/releases/tag/v.0.3.0)의 배포판과 검증 내역은 릴리스 페이지를 참고하세요.
 
 - Browse and reorder individual channel favorites across playlists. Keep existing favorites when a refresh changes a stream URL and the playlist contains a unique matching station ID.
 - Accept allowlisted IPTV request headers in URL options and Kodi stream headers.
