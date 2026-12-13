@@ -1,6 +1,7 @@
 import plistlib
 from pathlib import Path
 import subprocess
+import os
 import tempfile
 import unittest
 
@@ -26,6 +27,7 @@ class InstallerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_location(other, [home])
 
+    @unittest.skipIf(os.name == "nt", "The macOS bundle replacement script requires POSIX /bin/sh")
     def test_replacement_and_rollback_keep_original(self):
         for opener, expected_code, expected_installed in (
             ("/usr/bin/true", 0, "new"), ("/usr/bin/false", 4, "old"),

@@ -7,7 +7,12 @@ import sys
 
 output = Path(sys.argv[1])
 output.mkdir(parents=True, exist_ok=True)
-lines = ["VION Windows package build dependency inventory", ""]
+lines = ["VION Windows package build dependency inventory", "", sys.version]
+for filename in ("LICENSE.txt", "LICENSE", "README.txt"):
+    source = Path(sys.base_prefix) / filename
+    if source.is_file() and filename.startswith("LICENSE"):
+        shutil.copyfile(source, output / "CPython-LICENSE.txt")
+        break
 for dist in sorted(metadata.distributions(), key=lambda d: d.metadata["Name"].lower()):
     name = dist.metadata["Name"]
     lines.append(f"{name} {dist.version}")
