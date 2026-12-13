@@ -64,16 +64,35 @@ def address(value):
     return C.cast(C.pointer(value), Pointer)
 
 
-DECODERS = ("videotoolbox-copy", "videotoolbox", "no", "hardware-only")
+WINDOWS = sys.platform == "win32"
+AUTO_DECODER = "d3d11va-copy" if WINDOWS else "videotoolbox-copy"
+DECODER_FAMILY = "d3d11va" if WINDOWS else "videotoolbox"
+DECODERS = (AUTO_DECODER, "no", "hardware-only") if WINDOWS else (
+    "videotoolbox-copy", "videotoolbox", "no", "hardware-only",
+)
 
 
 class Engine:
     def __init__(self, decoder):
-        if getattr(sys, "frozen", False):
-            library = Path(sys._MEIPASS) / "mpv" / "libmpv.2.dylib"
+        if WINDOWS:
+            from .windows_runtime import installed_runtime
+
+            configured = os.environ.get("VION_LIBMPV")
+            library = Path(configured) if configured else installed_runtime()
+            if library is None:
+                raise FileNotFoundError("Windows libmpv has not been installed.")
+            library = library.resolve(strict=True)
+            self.dll_directory = os.add_dll_directory(str(library.parent))
+            try:
+                self.lib = C.CDLL(str(library))
+            except OSError:
+                self.dll_directory.close()
+                raise
+        elif getattr(sys, "frozen", False):
+            self.lib = C.CDLL(str(Path(sys._MEIPASS) / "mpv" / "libmpv.2.dylib"))
         else:
             library = Path(os.environ.get("VION_LIBMPV", "/opt/homebrew/opt/mpv/lib/libmpv.dylib"))
-        self.lib = C.CDLL(str(library))
+            self.lib = C.CDLL(str(library))
         signatures = {
             "create": (Pointer,),
             "initialize": (C.c_int, Pointer),
@@ -105,7 +124,7 @@ class Engine:
         try:
             options = {
                 "config": "no", "load-scripts": "no", "autoload-files": "no",
-                "ytdl": "no", "vo": "libmpv", "hwdec": "videotoolbox-copy" if decoder == "hardware-only" else decoder,
+                "ytdl": "no", "vo": "libmpv", "hwdec": AUTO_DECODER if decoder == "hardware-only" else decoder,
                 "tls-verify": "yes", "network-timeout": "10", "terminal": "no",
                 "load-stats-overlay": "no", "load-osd-console": "no",
             }
@@ -139,7 +158,7 @@ class Engine:
             only = mode == "hardware-only"
             for name, value in (
                 ("hwdec-software-fallback", "no" if only else "3"),
-                ("hwdec", "videotoolbox-copy" if only else mode),
+                ("hwdec", AUTO_DECODER if only else mode),
             ):
                 self.check(self.lib.mpv_set_property_string(self.handle, name.encode(), value.encode()))
 
@@ -251,7 +270,7 @@ class Engine:
                     yield "network_error", "Network timeout"
                 elif b"falling back to software decoding" in text:
                     yield "software_fallback", True
-                elif b"videotoolbox" in text and (b"fail" in text or b"error" in text):
+                elif DECODER_FAMILY.encode() in text and (b"fail" in text or b"error" in text):
                     yield "hardware_decode_error", True
             elif event.id == 5 and event.reply == 1 and event.error < 0:
                 yield "error", self.lib.mpv_error_string(event.error).decode()
@@ -268,3 +287,6 @@ class Engine:
         if self.handle:
             self.lib.mpv_terminate_destroy(self.handle)
             self.handle = None
+        if getattr(self, "dll_directory", None) is not None:
+            self.dll_directory.close()
+            self.dll_directory = None

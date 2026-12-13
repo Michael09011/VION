@@ -31,10 +31,10 @@ def retry_delay(attempt, status=None, retry_after=None):
     return max(base, retry_after or 0)
 
 
-def quick_decoder_mode(actual, current):
+def quick_decoder_mode(actual, current, auto="videotoolbox-copy"):
     """Use observed HW/SW when known, not the saved decoder preference."""
-    return ("no" if actual != "no" else "videotoolbox-copy") if actual else (
-        "videotoolbox-copy" if current == "no" else "no"
+    return ("no" if actual != "no" else auto) if actual else (
+        auto if current == "no" else "no"
     )
 
 
