@@ -1,16 +1,13 @@
 name: Release macOS ARM64
 
-# Push a new v* tag on a commit already in main. The tag must match
-# VERSION in src/vion/version.py. After verification, the workflow publishes
-# the DMG and SHA-256 as a public GitHub Release, without overwriting releases.
-#
-# workflow_dispatch runs the same build and verification without touching any
-# release, which is useful for checking the pipeline or re-running a build.
+# Builds and checks the ARM64 DMG without publishing it until corresponding
+# source and third-party distribution materials can be shipped with it.
+# workflow_dispatch still runs the normal build and uploads non-binary diagnostics.
 
 on:
   push:
     tags: ["v*"]
-    branches: [ui/vion-runtime-controls]
+    branches: [ui/vion-runtime-controls, fix/macos-release-source]
   workflow_dispatch:
 
 permissions:
@@ -21,7 +18,19 @@ concurrency:
   cancel-in-progress: ${{ github.ref == 'refs/heads/ui/vion-runtime-controls' }}
 
 jobs:
+  release-source-hold:
+    name: Hold public macOS binary publication
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Stop before publishing a DMG without corresponding source
+        run: |
+          echo '::error::macOS binary publication is on hold. See docs/macos-release-source.md.'
+          exit 1
+
   build:
+    if: "!startsWith(github.ref, 'refs/tags/')"
     name: Build and verify ARM64 DMG
     runs-on: macos-15
     timeout-minutes: 90
@@ -31,15 +40,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-
-      - name: Require a tag on main history
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        run: |
-          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
-          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
-            echo '::error::Release tag must point to a commit on main.'
-            exit 1
-          fi
 
       - name: Confirm Apple Silicon runner
         run: |
@@ -75,52 +75,29 @@ jobs:
           .venv/bin/python -m pip install -r requirements-build.txt
           echo "VION_PYTHON=$PWD/.venv/bin/python" >> "$GITHUB_ENV"
 
-      - name: Check tag against vion.version
-        if: startsWith(github.ref, 'refs/tags/')
-        run: |
-          version=$(PYTHONPATH=src .venv/bin/python -c 'from vion.version import VERSION; print(VERSION)')
-          if [ "v$version" != "${GITHUB_REF_NAME}" ]; then
-            echo "::error::Tag ${GITHUB_REF_NAME} does not match VERSION=${version} in src/vion/version.py. Update the version file or tag the matching commit."
-            exit 1
-          fi
-
       - name: Verify release (unit tests, DMG build, audit, decoder probes)
         run: bash scripts/verify-release-macos.sh
 
-      - name: Upload DMG and checksum as build artifacts
+      - name: Archive the exact VION project source
+        run: |
+          git archive --format=zip --prefix=VION/ -o outputs/VION-project-source.zip HEAD
+
+      - name: Stage component inventory without binary files
+        run: |
+          resources="outputs/VION.app/Contents/Resources"
+          cp "$resources/native-dependencies.txt" outputs/
+          cp "$resources/native-licenses/native-provenance.json" outputs/
+          test -s "$resources/LICENSE"
+          test -s "$resources/LICENSING.md"
+
+      - name: Upload inventory, checksums, and VION project source only
         uses: actions/upload-artifact@v4
         with:
-          name: vion-arm64-dmg
+          name: vion-arm64-distribution-diagnostics
           path: |
-            outputs/*.dmg
             outputs/*.dmg.sha256
+            outputs/native-dependencies.txt
+            outputs/native-provenance.json
+            outputs/VION-project-source.zip
           if-no-files-found: error
 
-  publish-release:
-    name: Publish GitHub Release
-    needs: build
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - name: Download verified build artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: vion-arm64-dmg
-          path: outputs
-
-      - name: Publish release with DMG and checksum
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          tag="$GITHUB_REF_NAME"
-          (cd outputs && sha256sum -c -- *.dmg.sha256)
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "::error::A release already exists for $tag. No assets were changed."
-            exit 1
-          fi
-          gh release create --verify-tag --title "VION ${tag#v}" --generate-notes \
-            -- "$tag" outputs/*.dmg outputs/*.dmg.sha256

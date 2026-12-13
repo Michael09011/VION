@@ -32,6 +32,8 @@ iconutil -c icns "$native_dir/VION.iconset" -o "$native_dir/VION.icns"
   --target-architecture arm64 --osx-bundle-identifier "$bundle_id" \
   --paths src --add-binary "$native_dir/*.dylib:mpv" \
   --add-data "$repo/src/vion/assets:vion/assets" \
+  --add-data "$repo/LICENSE:." \
+  --add-data "$repo/LICENSING.md:." \
   --add-data "$repo/THIRD_PARTY_NOTICES.md:." \
   --add-data "$native_dir.licenses:native-licenses" \
   --add-data "$native_dir.licenses/native-dependencies.txt:." \
