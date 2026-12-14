@@ -79,7 +79,8 @@ jobs:
           if (-not $shortcutPath) { throw 'Installed Start menu shortcut not found' }
           $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
           if ($shortcut.TargetPath -ine (Join-Path $dir 'VION.exe')) { throw 'Shortcut has an unexpected target' }
-          if ($shortcut.IconLocation -ine ((Join-Path $dir 'VION.exe') + ',0')) { throw 'Shortcut does not use the VION executable icon' }
+          $iconLocation = $shortcut.IconLocation -split ',(?=[^,]*$)', 2
+          if ($iconLocation.Count -ne 2 -or $iconLocation[0].Trim().Trim('"') -ine (Join-Path $dir 'VION.exe') -or $iconLocation[1].Trim() -ne '0') { throw 'Shortcut does not use the VION executable icon' }
           $shell = New-Object -ComObject Shell.Application
           $entry = $shell.NameSpace((Split-Path $shortcutPath)).ParseName((Split-Path $shortcutPath -Leaf))
           if ($entry.ExtendedProperty('System.AppUserModel.ID') -cne 'VION.Player.Windows') { throw 'Shortcut AppUserModelID does not match VION' }
