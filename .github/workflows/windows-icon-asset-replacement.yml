@@ -1,0 +1,145 @@
+name: Replace verified Windows icon assets
+on:
+  push:
+    branches: [release/windows-icon-v032]
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: vion-windows-0.3.2-asset-replacement
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'Michael09011/VION' && github.ref == 'refs/heads/release/windows-icon-v032'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Verify the source workflow and artifact identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh api repos/Michael09011/VION/actions/runs/49360531177 --jq '[.head_sha, .conclusion] | @tsv' > "$RUNNER_TEMP/vion-run.tsv"
+          printf 'c6141de9b8bfce9fbd56e6cded1b99b7a6e5f2d4\tsuccess\n' | cmp - "$RUNNER_TEMP/vion-run.tsv"
+          gh api repos/Michael09011/VION/actions/artifacts/16795946772 --jq '[.name, .expired, .digest, .workflow_run.id] | @tsv' > "$RUNNER_TEMP/vion-artifact.tsv"
+          printf 'windows-x64-verified-0.3.2\tfalse\tsha256:7ae87145e6d782e4b529a4afc786492723236ca265d235d33d14ad72d5cb26b8\t49360531177\n' | cmp - "$RUNNER_TEMP/vion-artifact.tsv"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-x64-verified-0.3.2
+          path: verified
+          github-token: ${{ github.token }}
+          repository: Michael09011/VION
+          run-id: '49360531177'
+      - name: Replace the four Windows assets without touching macOS or the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, shutil, subprocess
+          from pathlib import Path
+
+          repo = "Michael09011/VION"
+          base = f"repos/{repo}/releases"
+          tag = "v0.3.2"
+          stem = "VION-0.3.2-windows-x64-"
+          binaries = {stem + suffix for suffix in ("setup.exe","portable.zip","source.zip")}
+          checksum = stem + "SHA256SUMS.txt"
+          names = sorted(binaries | {checksum})
+          mac = {"VION-0.3.2-arm64.dmg","VION-0.3.2-arm64.dmg.sha256"}
+          src = Path("verified")
+          assert {p.name for p in src.iterdir()} == set(names)
+          def digest(path):
+              with path.open("rb") as stream:
+                  return hashlib.file_digest(stream, "sha256").hexdigest()
+          sums = {}
+          for line in (src / checksum).read_text(encoding="ascii").splitlines():
+              sha, name = line.split("  ", 1)
+              assert name in binaries and name not in sums
+              sums[name] = sha
+          assert sums == {name: digest(src / name) for name in binaries}
+          wanted = {name: ("sha256:" + digest(src / name), (src / name).stat().st_size) for name in names}
+
+          def gh(*args):
+              return subprocess.check_output(["gh", *args], text=True)
+          def release():
+              return json.loads(gh("api", f"{base}/tags/{tag}"))
+          def listed(r):
+              return {a["name"]: a for a in r["assets"]}
+          def asset(name, assets, expected):
+              item = assets[name]
+              assert item["state"] == "uploaded" and (item["digest"], item["size"]) == expected, name
+              return item
+          def rename(i, name):
+              updated = json.loads(gh("api", "--method", "PATCH", f"{base}/assets/{i}", "-f", f"name={name}"))
+              assert updated["id"] == i and updated["name"] == name
+          def remove(i):
+              gh("api", "--method", "DELETE", f"{base}/assets/{i}")
+
+          before = release()
+          old = listed(before)
+          assert before["id"] == 479740726 and before["tag_name"] == tag and not before["draft"] and not before["immutable"]
+          assert mac | set(names) <= old.keys()
+          expected_old_ids = {stem+"setup.exe": 873511519, stem+"source.zip": 873511520,
+                              stem+"portable.zip": 873511521, checksum: 873511522}
+          fixed = {n: a for n, a in old.items() if n not in names}
+          stage_name = {n: "pending-windows-icon-c6141de-" + n for n in names}
+          backup_name = {n: "previous-windows-icon-c6141de-" + n for n in names}
+          assert not (set(stage_name.values()) | set(backup_name.values())) & old.keys()
+          if all((old[n]["digest"], old[n]["size"]) == wanted[n] for n in names):
+              print("Windows assets already match")
+              raise SystemExit(0)
+          assert {n: old[n]["id"] for n in names} == expected_old_ids, "Unexpected existing Windows assets"
+          staging = Path("staging")
+          staging.mkdir()
+          for n in names:
+              shutil.copyfile(src / n, staging / stage_name[n])
+
+          def verify_preserved(current):
+              for key in ("id", "tag_name", "draft", "prerelease", "name", "body", "target_commitish"):
+                  assert current[key] == before[key], key
+              current_assets = listed(current)
+              for n, a in fixed.items():
+                  assert all(current_assets[n][key] == a[key] for key in ("id","digest","size")), n
+          def rollback():
+              current = {a["id"]: a["name"] for a in release()["assets"]}
+              for n in names:
+                  if n in new and current.get(new[n]) == n:
+                      rename(new[n], stage_name[n])
+              current = {a["id"]: a["name"] for a in release()["assets"]}
+              for n in names:
+                  if current.get(old[n]["id"]) == backup_name[n]:
+                      rename(old[n]["id"], n)
+              latest = listed(release())
+              for n in names:
+                  assert latest[n]["id"] == old[n]["id"], n
+                  if stage_name[n] in latest:
+                      remove(latest[stage_name[n]]["id"])
+          new = {}
+          try:
+              gh("release", "upload", tag, "-R", repo, *[str(staging / stage_name[n]) for n in names])
+              staged = release()
+              verify_preserved(staged)
+              assets = listed(staged)
+              new = {n: asset(stage_name[n], assets, wanted[n])["id"] for n in names}
+              for n in names:
+                  assert assets[n]["id"] == old[n]["id"]
+                  rename(old[n]["id"], backup_name[n])
+                  rename(new[n], n)
+              current = release()
+              verify_preserved(current)
+              for n in names:
+                  assert asset(n, listed(current), wanted[n])["id"] == new[n]
+          except BaseException:
+              rollback()
+              raise
+          for n in names:
+              remove(old[n]["id"])
+          final = release()
+          verify_preserved(final)
+          current_assets = listed(final)
+          assert set(current_assets) == old.keys()
+          for n in names:
+              assert asset(n, current_assets, wanted[n])["id"] == new[n]
+              print(n, current_assets[n]["digest"], current_assets[n]["browser_download_url"])
+          print(final["html_url"])
+          PY
