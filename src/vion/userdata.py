@@ -102,11 +102,13 @@ def open_profile(path, legacy_settings):
             if (source != path or previous != VERSION) and legacy_enabled not in (False, "false", "0"):
                 automatic_backup(path, snapshot(old, legacy_settings), "upgrade", source_version=previous or "legacy")
             if source != path:
-                with tempfile.NamedTemporaryFile(dir=path.parent) as file:
-                    with closing(sqlite3.connect(file.name)) as copy:
+                # SQLite needs a separately openable filename on Windows.
+                with tempfile.TemporaryDirectory(prefix="vion-profile-", dir=path.parent) as folder:
+                    staged = Path(folder) / DEFAULT_FILENAME
+                    with closing(sqlite3.connect(staged)) as copy:
                         old.backup(copy)
                     try:
-                        path.hardlink_to(file.name)
+                        path.hardlink_to(staged)
                     except FileExistsError:
                         pass
 

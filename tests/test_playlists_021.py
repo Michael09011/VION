@@ -1,3 +1,4 @@
+from contextlib import closing
 import gzip
 import json
 from pathlib import Path
@@ -72,7 +73,7 @@ class PlaylistMigrationTests(unittest.TestCase):
     def test_keeps_legacy_favorite_and_source_identity(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "old.db"
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 db.executescript("""
                     CREATE TABLE sources (id INTEGER PRIMARY KEY, name TEXT NOT NULL,
                         kind TEXT NOT NULL, location TEXT NOT NULL);

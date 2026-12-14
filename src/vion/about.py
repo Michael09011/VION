@@ -381,23 +381,35 @@ class AboutMenu(QObject):
     def __init__(self, window):
         super().__init__(window)
         self.window = window
-        self.updates = Updates(window.settings, self)
         self.screen = None
-        menu = window.menuBar().addMenu(window.t("Updates"))
+        self.notice = None
+        self.notice_timer = QTimer(self, interval=12_000, singleShot=True)
+        self.notice_timer.timeout.connect(self.hide_notice)
+        self.updates = None if sys.platform == "win32" else Updates(window.settings, self)
+        menu = window.menuBar().addMenu(window.t("About VION" if self.updates is None else "Updates"))
         about = QAction(window.t("About VION"), window)
         about.setMenuRole(QAction.MenuRole.AboutRole)
         about.triggered.connect(self.show)
         menu.addAction(about)
+        if self.updates is None:
+            release = QAction("GitHub Releases", window)
+            release.triggered.connect(lambda: open_link(RELEASES_URL))
+            menu.addAction(release)
+            return
         check = QAction(window.t("Check for updates"), window)
         check.setMenuRole(QAction.MenuRole.NoRole)
         check.triggered.connect(self.check)
         menu.addAction(check)
         self.updates.available.connect(self.notify)
-        self.notice_timer = QTimer(self, interval=12_000, singleShot=True)
-        self.notice_timer.timeout.connect(self.hide_notice)
-        self.notice = None
 
     def show(self):
+        if self.updates is None:
+            box = QMessageBox(self.window)
+            box.setWindowTitle(APP_NAME)
+            box.setText(f"{APP_NAME} {VERSION} · Windows x64")
+            box.setInformativeText("Windows preview. Install new Windows builds from GitHub Releases.")
+            box.exec()
+            return
         if self.screen is None:
             self.screen = AboutDialog(self.window, self.updates)
         self.screen.show()

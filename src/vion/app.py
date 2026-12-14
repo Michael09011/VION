@@ -2,7 +2,7 @@
 import argparse
 import json
 from pathlib import Path
-import resource
+import os
 import sys
 import time
 
@@ -11,9 +11,78 @@ from PySide6.QtGui import QSurfaceFormat
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMainWindow, QPushButton, QVBoxLayout, QWidget
 
 from .audio import process_output_active
-from .mpv import DECODERS, Engine
-from .player import Video
+from .mpv import AUTO_DECODER, DECODERS, DECODER_FAMILY, WINDOWS, Engine
+if WINDOWS:
+    from .windows_video import SoftwareVideo as Video
+else:
+    from .player import Video
 from .version import APP_NAME, VERSION
+
+
+def peak_rss_bytes():
+    if WINDOWS:
+        return None
+    import resource
+
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+
+
+def ensure_windows_runtime(probe):
+    from .windows_runtime import fetch_runtime, installed_runtime
+    from PySide6.QtWidgets import QMessageBox, QProgressDialog
+    from PySide6.QtCore import Qt
+
+    configured = os.environ.get("VION_LIBMPV")
+    if configured or installed_runtime():
+        return True
+    if probe:
+        print(json.dumps({"engine_error": "Windows libmpv runtime is missing"}), flush=True)
+        return False
+    consent = QMessageBox.question(
+        None, APP_NAME,
+        "윈도우용 libmpv가 필요합니다. 공식 mpv GitHub에서 검증된 재생 엔진을 다운로드할까요?\n"
+        "Download the verified Windows playback engine from the official mpv release?",
+    )
+    if consent != QMessageBox.StandardButton.Yes:
+        return False
+    # Network and ZIP validation run outside the GUI thread.
+    from threading import Thread
+    from PySide6.QtCore import QObject, Signal
+    class Result(QObject):
+        done = Signal(object)
+
+    result = Result()
+    progress = QProgressDialog("Installing the verified mpv runtime…", "", 0, 0)
+    progress.setCancelButton(None)
+    progress.setWindowModality(Qt.WindowModality.ApplicationModal)
+    error = []
+    def complete(value):
+        if value:
+            error.append(value)
+        progress.done(1)
+    result.done.connect(complete, Qt.ConnectionType.QueuedConnection)
+    def work():
+        try:
+            fetch_runtime()
+        except Exception as failure:
+            result.done.emit(failure)
+        else:
+            result.done.emit(None)
+    Thread(target=work, daemon=True).start()
+    progress.exec()
+    if error or not installed_runtime():
+        QMessageBox.critical(None, APP_NAME, "Could not install the verified Windows mpv runtime. Check the network and retry.")
+        return False
+    return True
+
+
+def emit_probe(value, path=None):
+    encoded = json.dumps(value, ensure_ascii=False)
+    if path is not None:
+        with path.open("a", encoding="utf-8") as f:
+            f.write(encoded + "\n")
+    elif sys.stdout is not None:
+        print(encoded, flush=True)
 
 
 def channels(path):
@@ -79,7 +148,7 @@ class Window(QMainWindow):
         self.playback_started = False
         self.video.last_frame_at = None
         self.status.setText(f"{name} · Connecting")
-        if self.engine.hardware_only and sys.platform != "darwin":
+        if self.engine.hardware_only and sys.platform not in ("darwin", "win32"):
             message = "VideoToolbox decoding requires macOS"
             self.state["engine_error"] = message
             self.fail(message)
@@ -89,7 +158,7 @@ class Window(QMainWindow):
     def fail(self, message):
         self.status.setText(message)
         if self.args.probe:
-            print(json.dumps({"renderer_error": message}), flush=True)
+            emit_probe({"renderer_error": message}, self.args.probe_output)
             self.close()
             QApplication.exit(2)
 
@@ -112,14 +181,14 @@ class Window(QMainWindow):
             self.state["engine_error"] = events["error"]
         hardware = prop("hwdec-current") if self.playback_started else None
         if (self.engine.hardware_only and self.playback_started and prop("video-params/w")
-                and hardware and not hardware.startswith("videotoolbox")):
+                and hardware and not hardware.startswith(DECODER_FAMILY)):
             self.engine.command("stop")
-            events["error"] = self.state["engine_error"] = "VideoToolbox decoding unavailable"
+            events["error"] = self.state["engine_error"] = ("D3D11VA decoding unavailable" if WINDOWS else "VideoToolbox decoding unavailable")
             self.playback_started = False
         if self.playback_started and prop("video-out-params/w") and self.video.isValid():
             self.state.update({
                 label: prop(key) for label, key in {
-                    "video_codec": "video-codec", "audio_codec": "audio-codec-name",
+                    "video_codec": "video-codec", "video_format": "video-format", "audio_codec": "audio-codec-name",
                     "width": "width", "height": "height", "fps": "container-fps",
                     "hwdec": "hwdec-current", "audio_device": "current-ao",
                     "av_sync_seconds": "avsync", "container": "file-format",
@@ -147,11 +216,11 @@ class Window(QMainWindow):
             )
             self.state.update(
                 cpu_percent=round(100 * (time.process_time() - self.cpu_started) / elapsed, 1),
-                process_peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024),
+                process_peak_rss_bytes=peak_rss_bytes(),
                 coreaudio_process_output_active=process_output_active(),
                 audible_output="manual listening required",
             )
-            print(json.dumps(self.state, ensure_ascii=False), flush=True)
+            emit_probe(self.state, self.args.probe_output)
             if self.index + 1 < len(self.items):
                 self.play(self.index + 1)
             else:
@@ -179,7 +248,12 @@ def main():
     parser.add_argument("--timeout", type=float, default=15)
     parser.add_argument("--hold", type=float, default=0.75, help="seconds to observe after first visible output")
     parser.add_argument("--limit", type=int, help="limit the number of channels in this run")
+    parser.add_argument("--probe-output", type=Path, help="Write probe results as JSON Lines")
     args = parser.parse_args()
+    if args.probe_output is not None:
+        if not args.probe:
+            parser.error("--probe-output requires --probe")
+        args.probe_output.write_text("", encoding="utf-8")
     if args.timeout <= 0 or args.hold < 0:
         parser.error("--timeout must be positive and --hold must be nonnegative")
     items = [(path.name, str(path.resolve(strict=True))) for path in args.files]
@@ -196,12 +270,27 @@ def main():
     surface.setVersion(3, 2)
     surface.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
     QSurfaceFormat.setDefaultFormat(surface)
+    if WINDOWS:
+        from .windows_shell import register_shell_identity
+
+        register_shell_identity()
     app = QApplication([sys.argv[0]])
+    if WINDOWS:
+        from PySide6.QtGui import QIcon
+        from .appearance import BRAND_PATH
+
+        app.setWindowIcon(QIcon(str(BRAND_PATH)))
     app.setOrganizationName("VION")
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(VERSION)
+    if WINDOWS and not ensure_windows_runtime(args.probe):
+        return 1
     if args.probe:
-        engine = Engine(args.decoder or "videotoolbox-copy")
+        try:
+            engine = Engine(args.decoder or AUTO_DECODER)
+        except (OSError, RuntimeError) as error:
+            emit_probe({"engine_error": str(error)}, args.probe_output)
+            return 2
         engine.observe_decoder_log()
         window = Window(engine, items, args)
     else:

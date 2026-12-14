@@ -29,7 +29,7 @@ from .source_ui import PlaylistPage, format_label
 
 import httpx
 from .logos import Logos
-from .mpv import DECODERS, Engine
+from .mpv import AUTO_DECODER, DECODERS, WINDOWS, Engine
 
 class Result(QObject):
     complete = Signal(object, object)
@@ -96,9 +96,9 @@ class Desktop(Window):
         self.library = library if library is not None else open_profile(profile_path(), legacy_preferences())
         self.settings = QSettings() if library is not None else Settings(self.library)
         self.language = self.settings.value("language", "en")
-        decoder = args.decoder or self.settings.value("decoder", "videotoolbox-copy")
+        decoder = args.decoder or self.settings.value("decoder", AUTO_DECODER)
         if decoder not in DECODERS:
-            decoder = "videotoolbox-copy"
+            decoder = AUTO_DECODER
         self.decoder = decoder
         self.frame_watch = FrameWatch()
         self.retry_after_until = None
@@ -1104,7 +1104,7 @@ class Desktop(Window):
         if self.state:
             running = self.playback_started and not self.state.get("engine_error")
             actual = (self.state.get("hwdec") or self.engine.property("hwdec-current")) if running else None
-            mode = quick_decoder_mode(actual, self.engine.decoder)
+            mode = quick_decoder_mode(actual, self.engine.decoder, AUTO_DECODER)
             restart = bool(
                 (self.state.get("engine_error") or self.state.get("video_stalled"))
                 and getattr(self, "target", None) and not self.state.get("http_status")
@@ -1201,13 +1201,13 @@ class Desktop(Window):
         hint = self.t("Toggle hardware/software decoder")
         mode = getattr(self.engine, "decoder", None)
         if mode:
-            preference = {"videotoolbox": "Automatic", "videotoolbox-copy": "Automatic",
+            preference = {"videotoolbox": "Automatic", AUTO_DECODER: "Automatic",
                           "no": "Software only", "hardware-only": "Hardware only"}.get(mode, mode)
             hint += " · " + self.t(preference)
         if hardware:
             hint += " · " + hardware
         self.decoder_button.setToolTip(hint)
-        selected_badge = {"videotoolbox-copy": "AUTO", "videotoolbox": "AUTO",
+        selected_badge = {AUTO_DECODER: "AUTO", "videotoolbox": "AUTO",
                           "hardware-only": "HW", "no": "SW"}.get(mode, "HW/SW")
         decoder_label = decoder or (selected_badge if self.state else "")
         for badge, value in zip(self.badges, (self.t("LIVE") if live else "", resolution, codec, decoder_label)):
@@ -1364,11 +1364,11 @@ class Desktop(Window):
         form = QFormLayout(dialog)
         binding = []
         language_labels = {"en": "English", "ko": "한국어", "ja": "日本語"}
-        decoder_labels = {"videotoolbox-copy": "Automatic", "hardware-only": "Hardware only", "no": "Software only"}
+        decoder_labels = {AUTO_DECODER: "Automatic", "hardware-only": "Hardware only", "no": "Software only"}
         for label, key, options, current in (
             ("Language", "language", ["en", "ko", "ja"], self.language),
             ("Appearance", "theme", ["Dark", "Light", "System"], self.settings.value("theme", "Dark")),
-            ("Decoder", "decoder", ["videotoolbox-copy", "hardware-only", "no"], "videotoolbox-copy" if self.decoder == "videotoolbox" else self.decoder),
+            ("Decoder", "decoder", [AUTO_DECODER, "hardware-only", "no"], AUTO_DECODER if self.decoder == "videotoolbox" else self.decoder),
             ("Auto-refresh EPG", "auto_epg", ["On", "Off"], "On" if self.settings.value("auto_epg", False, type=bool) else "Off"),
             ("Download channel logos", "logos", ["On", "Off"], "On" if self.settings.value("logos", False, type=bool) else "Off"),
             ("Automatic backups", "backup/automatic", ["On", "Off"], "On" if self.settings.value("backup/automatic", True, type=bool) else "Off"),
@@ -1385,7 +1385,7 @@ class Desktop(Window):
         form.addRow(self.t("Data management"), data)
         form.addRow(self.button("Open data folder", lambda: self.open_data_folder(self.library.path.parent)))
         form.addRow(self.button("Open backup folder", lambda: self.open_data_folder(backup_folder(self.library.path))))
-        form.addRow(self.button("About & Updates", lambda: self.about_menu.settings_entry(dialog)))
+        form.addRow(self.button("About VION" if WINDOWS else "About & Updates", lambda: self.about_menu.settings_entry(dialog)))
 
         def translate_dialog():
             dialog.setWindowTitle(self.t("Settings"))

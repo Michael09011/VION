@@ -99,7 +99,7 @@ def clean_preferences(values):
             allowed = {
                 "language": {"en", "ko", "ja"},
                 "theme": {"Dark", "Light", "System"},
-                "decoder": {"no", "videotoolbox", "videotoolbox-copy", "hardware-only"},
+                "decoder": {"no", "videotoolbox", "videotoolbox-copy", "d3d11va-copy", "hardware-only"},
             }
             if isinstance(value, str) and value in allowed[key]:
                 result[key] = value
