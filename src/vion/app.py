@@ -270,7 +270,16 @@ def main():
     surface.setVersion(3, 2)
     surface.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
     QSurfaceFormat.setDefaultFormat(surface)
+    if WINDOWS:
+        from .windows_shell import register_shell_identity
+
+        register_shell_identity()
     app = QApplication([sys.argv[0]])
+    if WINDOWS:
+        from PySide6.QtGui import QIcon
+        from .appearance import BRAND_PATH
+
+        app.setWindowIcon(QIcon(str(BRAND_PATH)))
     app.setOrganizationName("VION")
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(VERSION)

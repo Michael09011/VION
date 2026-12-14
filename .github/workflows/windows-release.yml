@@ -1,19 +1,19 @@
 name: Windows x64 preview
 on:
   push:
-    branches: [release/vion-windows-0.3.2]
+    branches: [release/vion-windows-0.3.2, fix/windows-shell-icon]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: vion-windows-0-3-2
+  group: vion-windows-0-3-2-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
-    if: github.repository == 'Michael09011/VION' && github.ref == 'refs/heads/release/vion-windows-0.3.2'
+    if: github.repository == 'Michael09011/VION' && (github.ref == 'refs/heads/release/vion-windows-0.3.2' || github.ref == 'refs/heads/fix/windows-shell-icon')
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -35,7 +35,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -m PyInstaller --noconfirm --clean --windowed --onedir --name VION --paths src --add-data 'src/vion/assets:vion/assets' packaging/launcher.py
+          python scripts/make-windows-icon.py src/vion/assets/brand.svg windows-build/VION.ico
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m PyInstaller --noconfirm --clean --windowed --onedir --name VION --icon windows-build/VION.ico --paths src --add-data 'src/vion/assets:vion/assets' packaging/launcher.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/verify-windows-icon.py windows-build/VION.ico dist/VION/VION.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item LICENSE, THIRD_PARTY_NOTICES.md, docs/build-windows.md dist/VION
           python scripts/package-windows-notices.py dist/VION/windows-third-party
@@ -54,7 +58,7 @@ jobs:
           if (-not (Test-Path $iscc)) { throw 'ISCC.exe is missing' }
           & $iscc 'packaging/VION-Windows.iss'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Verify installed executable displays AVC and HEVC
+      - name: Verify installed icons and AVC/HEVC playback
         shell: pwsh
         timeout-minutes: 8
         run: |
@@ -68,6 +72,17 @@ jobs:
           $setup = (Resolve-Path 'windows-release/VION-0.3.2-windows-x64-setup.exe').Path
           $run = Start-Process $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $dir + '"')) -Wait -PassThru
           if ($run.ExitCode -ne 0) { throw "VION setup failed: $($run.ExitCode)" }
+          python scripts/verify-windows-icon.py windows-build/VION.ico (Join-Path $dir 'VION.exe') $setup
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $menus = @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('CommonPrograms'))
+          $shortcutPath = $menus | Where-Object { $_ } | ForEach-Object { Join-Path $_ 'VION/VION.lnk' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $shortcutPath) { throw 'Installed Start menu shortcut not found' }
+          $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
+          if ($shortcut.TargetPath -ine (Join-Path $dir 'VION.exe')) { throw 'Shortcut has an unexpected target' }
+          if ($shortcut.IconLocation -ine ((Join-Path $dir 'VION.exe') + ',0')) { throw 'Shortcut does not use the VION executable icon' }
+          $shell = New-Object -ComObject Shell.Application
+          $entry = $shell.NameSpace((Split-Path $shortcutPath)).ParseName((Split-Path $shortcutPath -Leaf))
+          if ($entry.ExtendedProperty('System.AppUserModel.ID') -cne 'VION.Player.Windows') { throw 'Shortcut AppUserModelID does not match VION' }
           $files = foreach ($codec in @('h264', 'hevc')) {
             $sample = Join-Path $env:RUNNER_TEMP "$codec.mp4"
             [IO.File]::WriteAllBytes($sample, [Convert]::FromBase64String((Get-Content "tests/fixtures/synthetic-$codec.mp4.b64" -Raw)))

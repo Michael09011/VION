@@ -18,10 +18,11 @@ OutputDir=..\windows-release
 OutputBaseFilename=VION-{#AppVersion}-windows-x64-setup
 Compression=lzma2/fast
 SolidCompression=yes
+SetupIconFile=..\windows-build\VION.ico
 UninstallDisplayIcon={app}\VION.exe
 
 [Files]
 Source: "..\dist\VION\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\VION"; Filename: "{app}\VION.exe"
+Name: "{group}\VION"; Filename: "{app}\VION.exe"; IconFilename: "{app}\VION.exe"; AppUserModelID: "VION.Player.Windows"

@@ -26,3 +26,12 @@ PySide6 and Shiboken carry their independent license terms; their corresponding
 source uses the versions in requirements.txt on [Qt for Python](https://code.qt.io/cgit/pyside/pyside-setup.git/)
 and [Qt](https://download.qt.io/archive/qt/). See the distribution's component
 notices and license texts.
+
+## Windows shell icons
+
+The preview build renders a multi-size Windows icon from the existing VION SVG.
+PyInstaller embeds it in VION.exe, Inno Setup uses it for the installer, and the
+Start menu shortcut uses VION.exe and the same AppUserModelID as the process.
+CI checks the PE icon resources and installed shortcut metadata; a real desktop
+check is still required for visible taskbar branding. If an old shortcut was
+already pinned, unpin it and pin VION again from the updated Start menu entry.
